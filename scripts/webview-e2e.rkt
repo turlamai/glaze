@@ -493,22 +493,17 @@
          (string-append
           "<!DOCTYPE html><html><head><title>CSP test</title></head><body>"
           "<script>window.inlineExecuted=true;</script>"
-          "<script src='/glaze/api.js'></script>"
           "<script src='/probe.js'></script></body></html>")
          out)))
      (call-with-output-file
       (build-path csp-dir "probe.js")
       (lambda (out)
-        (display "glaze.invoke('api/csp-result',{inlineExecuted:window.inlineExecuted===true});" out)))
+        (display "document.title=window.inlineExecuted===true?'CSP inline ran':'CSP inline blocked';" out)))
      (for ([enforced? (in-list '(#t #f))])
-       (define result (box #f))
        (define policy "default-src 'self'; script-src 'self'; object-src 'none'")
        (define transport
          (start-native-transport
-          #:api (list (POST "api/csp-result"
-                            (lambda (req)
-                              (set-box! result (request-json-body req))
-                              (hasheq 'saved #t))))
+          #:api '()
           #:public-dir csp-dir
           #:content-security-policy (and enforced? policy)
           #:content-security-policy-report-only (and (not enforced?) policy)))
@@ -524,12 +519,16 @@
           (dynamic-wind
            void
            (lambda ()
-             (define reported? (wait-until (lambda () (hash? (unbox result))) 30))
-             (check! (format "native CSP (~a): external script reports" enforced?) reported?)
+             (define observed?
+               (wait-until (lambda ()
+                             (member (webview-title wv) '("CSP inline ran" "CSP inline blocked")))
+                           30))
+             (check! (format "native CSP (~a): external script reports" enforced?) observed?)
+             (log (format "native CSP (~a): title=~s stats=~s"
+                          enforced? (webview-title wv) (native-transport-stats transport)))
              (check! (format "native CSP (~a): inline execution matches policy" enforced?)
-                     (and reported?
-                          (equal? (hash-ref (unbox result) 'inlineExecuted 'missing)
-                                  (not enforced?)))))
+                     (equal? (webview-title wv)
+                             (if enforced? "CSP inline blocked" "CSP inline ran"))))
            (lambda () (webview-close wv))))
         (lambda () (native-transport-shutdown! transport)))))
    (lambda () (delete-directory/files csp-dir))))
