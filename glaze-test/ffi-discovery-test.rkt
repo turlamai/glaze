@@ -41,7 +41,7 @@
               (format "~a lives in the glaze collection" mod)))
 ;; The tray dispatcher falls back to the stub when the platform backend's
 ;; make-tray raises; a package without the stub turns that fallback into a
-;; startup crash (relaypilot's packaged app exited at once on Linux).
+;; startup crash.
 (check-not-false (memq 'glaze/tray/tray-stub backends)
                  "the tray stub fallback is embedded on every platform")
 (check-true (case (system-type 'os)
