@@ -49,6 +49,7 @@
          url
          capture!
          set-title!
+         set-appearance!
          set-size!
          set-fullscreen!
          geometry
@@ -447,8 +448,11 @@
                       #:width [width 1024]
                       #:height [height 768]
                       #:devtools? [devtools? #f]
+                      #:appearance [appearance 'system]
                       #:native-transport [native-transport #f]
                       #:on-close [on-close (lambda () (void))])
+  (unless (eq? appearance 'system)
+    (error 'open-webview "per-window GTK appearance override unavailable"))
   (unless (supported?)
     (fprintf (current-error-port) "[glaze-linux-webview] ~a\n" (unsupported-reason))
     (error 'open-webview "Linux WebView backend not available"))
@@ -723,6 +727,10 @@
 (define gdk_screen_get_default (maybe-bind gdk-lib "gdk_screen_get_default" (_fun -> _pointer)))
 (define gdk_screen_get_width (maybe-bind gdk-lib "gdk_screen_get_width" (_fun _pointer -> _int)))
 (define gdk_screen_get_height (maybe-bind gdk-lib "gdk_screen_get_height" (_fun _pointer -> _int)))
+
+;; GTK3 theme preference is process-wide, not per-window.
+(define (set-appearance! wv mode)
+  (eq? mode 'system))
 
 (define (set-title! wv t)
   (gtk_window_set_title (lin:webview-window wv) t))

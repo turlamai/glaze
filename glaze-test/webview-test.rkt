@@ -344,3 +344,8 @@
                 "capability-denied"
                 "the restricted window's invoke is denied by its own capability")
   (delete-directory/files pw-dir))
+
+(test-case "invalid appearance is rejected before opening a native window"
+  (check-exn exn:fail:contract? (lambda () (open-window "about:blank" #:appearance 'invalid)))
+  (check-true (procedure? webview-appearance))
+  (check-true (procedure? webview-set-appearance!)))

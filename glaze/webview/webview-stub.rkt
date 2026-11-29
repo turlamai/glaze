@@ -12,6 +12,7 @@
          url
          capture!
          set-title!
+         set-appearance!
          set-size!
          set-fullscreen!
          geometry
@@ -29,6 +30,7 @@
                       #:width [width 1024]
                       #:height [height 768]
                       #:devtools? [devtools? #f]
+                      #:appearance [appearance 'system]
                       #:native-transport [native-transport #f]
                       #:on-close [on-close (lambda () (void))])
   ;; Native transport is required on every production host
@@ -46,6 +48,9 @@
 (define (url h)
   #f)
 (define (capture! h [dest #f])
+  #f)
+
+(define (set-appearance! h mode)
   #f)
 
 (define (set-title! h t)

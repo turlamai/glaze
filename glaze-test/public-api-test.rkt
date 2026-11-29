@@ -77,6 +77,7 @@
                                 struct:screen-area
                                 struct:window-state
                                 wait-for-webviews
+                                webview-appearance
                                 webview-capture!
                                 webview-close
                                 webview-closed?
@@ -88,6 +89,7 @@
                                 webview-restore-state!
                                 webview-save-state!
                                 webview-screen-area
+                                webview-set-appearance!
                                 webview-set-fullscreen!
                                 webview-set-menu!
                                 webview-set-size!
