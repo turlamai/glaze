@@ -231,6 +231,10 @@
     (error 'finish-csp-response! "could not allocate WebKit response"))
   (webkit_uri_scheme_response_set_content_type response (bytes->string/utf-8 mime))
   (define headers (soup_message_headers_new 1)) ; SOUP_MESSAGE_HEADERS_RESPONSE
+  ;; set_http_headers replaces the response header collection. Include the
+  ;; media type in that collection as well as in the response's MIME field:
+  ;; nosniff otherwise risks rejecting the JavaScript resource.
+  (soup_message_headers_append headers "Content-Type" (bytes->string/utf-8 mime))
   (soup_message_headers_append headers "X-Content-Type-Options" "nosniff")
   (for ([entry (in-list csp-headers)])
     (soup_message_headers_append headers (car entry) (cdr entry)))
