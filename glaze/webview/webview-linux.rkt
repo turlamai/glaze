@@ -571,55 +571,72 @@
 (define pixbuf-width (maybe-bind gdk-pixbuf-lib "gdk_pixbuf_get_width" (_fun _pointer -> _int)))
 (define pixbuf-height (maybe-bind gdk-pixbuf-lib "gdk_pixbuf_get_height" (_fun _pointer -> _int)))
 (define pixbuf-stride (maybe-bind gdk-pixbuf-lib "gdk_pixbuf_get_rowstride" (_fun _pointer -> _int)))
-(define pixbuf-channels (maybe-bind gdk-pixbuf-lib "gdk_pixbuf_get_n_channels" (_fun _pointer -> _int)))
-(define pixbuf-depth (maybe-bind gdk-pixbuf-lib "gdk_pixbuf_get_bits_per_sample" (_fun _pointer -> _int)))
+(define pixbuf-channels
+  (maybe-bind gdk-pixbuf-lib "gdk_pixbuf_get_n_channels" (_fun _pointer -> _int)))
+(define pixbuf-depth
+  (maybe-bind gdk-pixbuf-lib "gdk_pixbuf_get_bits_per_sample" (_fun _pointer -> _int)))
 (define pixbuf-pixels (maybe-bind gdk-pixbuf-lib "gdk_pixbuf_get_pixels" (_fun _pointer -> _pointer)))
 (define capture-unref (maybe-bind gobject-lib "g_object_unref" (_fun _pointer -> _void)))
 
 (define (capture! wv [dest #f])
-  (and (not (unbox (lin:webview-closed?-box wv)))
-       gtk_widget_get_window gdk_pixbuf_get_from_window
-       gdk_window_get_width gdk_window_get_height
-       pixbuf-width pixbuf-height pixbuf-stride pixbuf-channels pixbuf-depth pixbuf-pixels capture-unref
-       (let ([gdkwin (gtk_widget_get_window (lin:webview-window wv))])
-         (and gdkwin
-              (let ([pixbuf (gdk_pixbuf_get_from_window gdkwin 0 0
-                                                       (gdk_window_get_width gdkwin)
-                                                       (gdk_window_get_height gdkwin))])
-                (and pixbuf
-                     (let ([snapshot
-                            (dynamic-wind
-                             void
-                             (lambda ()
-                               (define width (pixbuf-width pixbuf))
-                               (define height (pixbuf-height pixbuf))
-                               (define stride (pixbuf-stride pixbuf))
-                               (define channels (pixbuf-channels pixbuf))
-                               (define source (pixbuf-pixels pixbuf))
-                               (and source
-                                    (= (pixbuf-depth pixbuf) 8)
-                                    (positive? width) (positive? height)
-                                    (memv channels '(3 4))
-                                    (>= stride (* width channels))
-                                    (let* ([size (+ (* (sub1 height) stride) (* width channels))]
-                                           [pixels (make-bytes size)])
-                                      (memcpy pixels source size)
-                                      (list width height stride channels pixels))))
-                             (lambda () (capture-unref pixbuf)))])
-                       (and snapshot
-                            (let ()
-                              (define path (if dest
-                                               (if (string? dest) (string->path dest) dest)
-                                               (make-temporary-file "glaze-capture-~a.png")))
-                              (define png
-                                (rgb-png-bytes (list-ref snapshot 0) (list-ref snapshot 1)
-                                               (list-ref snapshot 4)
-                                               #:stride (list-ref snapshot 2)
-                                               #:channels (list-ref snapshot 3)))
-                              (call-with-output-file path
-                                (lambda (out) (write-bytes png out))
-                                #:exists 'truncate/replace)
-                              path)))))))))
+  (and
+   (not (unbox (lin:webview-closed?-box wv)))
+   gtk_widget_get_window
+   gdk_pixbuf_get_from_window
+   gdk_window_get_width
+   gdk_window_get_height
+   pixbuf-width
+   pixbuf-height
+   pixbuf-stride
+   pixbuf-channels
+   pixbuf-depth
+   pixbuf-pixels
+   capture-unref
+   (let ([gdkwin (gtk_widget_get_window (lin:webview-window wv))])
+     (and gdkwin
+          (let ([pixbuf (gdk_pixbuf_get_from_window gdkwin
+                                                    0
+                                                    0
+                                                    (gdk_window_get_width gdkwin)
+                                                    (gdk_window_get_height gdkwin))])
+            (and pixbuf
+                 (let ([snapshot (dynamic-wind void
+                                               (lambda ()
+                                                 (define width (pixbuf-width pixbuf))
+                                                 (define height (pixbuf-height pixbuf))
+                                                 (define stride (pixbuf-stride pixbuf))
+                                                 (define channels (pixbuf-channels pixbuf))
+                                                 (define source (pixbuf-pixels pixbuf))
+                                                 (and source
+                                                      (= (pixbuf-depth pixbuf) 8)
+                                                      (positive? width)
+                                                      (positive? height)
+                                                      (memv channels '(3 4))
+                                                      (>= stride (* width channels))
+                                                      (let* ([size (+ (* (sub1 height) stride)
+                                                                      (* width channels))]
+                                                             [pixels (make-bytes size)])
+                                                        (memcpy pixels source size)
+                                                        (list width height stride channels pixels))))
+                                               (lambda () (capture-unref pixbuf)))])
+                   (and snapshot
+                        (let ()
+                          (define path
+                            (if dest
+                                (if (string? dest)
+                                    (string->path dest)
+                                    dest)
+                                (make-temporary-file "glaze-capture-~a.png")))
+                          (define png
+                            (rgb-png-bytes (list-ref snapshot 0)
+                                           (list-ref snapshot 1)
+                                           (list-ref snapshot 4)
+                                           #:stride (list-ref snapshot 2)
+                                           #:channels (list-ref snapshot 3)))
+                          (call-with-output-file path
+                                                 (lambda (out) (write-bytes png out))
+                                                 #:exists 'truncate/replace)
+                          path)))))))))
 
 ;; ---- window controls ----
 (define gtk_window_fullscreen (maybe-bind gtk-lib "gtk_window_fullscreen" (_fun _pointer -> _void)))

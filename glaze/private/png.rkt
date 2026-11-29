@@ -5,17 +5,18 @@
 (provide rgb-png-bytes)
 
 (define crc32-table
-    (for/vector #:length 256
-                ([n (in-naturals)])
-      (for/fold ([c n]) ([_ (in-range 8)])
-        (if (zero? (bitwise-and c 1))
-            (arithmetic-shift c -1)
-            (bitwise-xor #xEDB88320 (arithmetic-shift c -1))))))
+  (for/vector #:length 256
+              ([n (in-naturals)])
+    (for/fold ([c n]) ([_ (in-range 8)])
+      (if (zero? (bitwise-and c 1))
+          (arithmetic-shift c -1)
+          (bitwise-xor #xEDB88320 (arithmetic-shift c -1))))))
 
 (define (crc32-bytes data)
   (bitwise-xor #xFFFFFFFF
                (for/fold ([c #xFFFFFFFF]) ([b (in-bytes data)])
-                 (bitwise-and #xFFFFFFFF (vector-ref crc32-table (bitwise-xor (bitwise-and c #xFF) b))))))
+                 (bitwise-and #xFFFFFFFF
+                              (vector-ref crc32-table (bitwise-xor (bitwise-and c #xFF) b))))))
 
 (define (adler32-bytes data)
   ;; RFC 1950: s1/s2 accumulate modulo 65521, not a 16-bit mask — masking
@@ -44,7 +45,8 @@
                         (arithmetic-shift nlen -8))
                  out)
     (write-bytes data out offset next)
-    (unless final? (loop next)))
+    (unless final?
+      (loop next)))
   (write-bytes (integer->integer-bytes (adler32-bytes data) 4 #f #t) out)
   (get-output-bytes out))
 
@@ -55,7 +57,6 @@
                 body
                 (integer->integer-bytes (crc32-bytes body) 4 #f #t)))
 
-
 (define (rgb-png-bytes width height pixels #:stride [stride (* width 3)] #:channels [channels 3])
   (unless (and (exact-positive-integer? width)
                (exact-positive-integer? height)
@@ -64,8 +65,16 @@
                (>= stride (* width channels))
                (bytes? pixels)
                (>= (bytes-length pixels) (+ (* (sub1 height) stride) (* width channels))))
-    (raise-arguments-error 'rgb-png-bytes "invalid pixel buffer or geometry"
-                           "width" width "height" height "stride" stride "channels" channels))
+    (raise-arguments-error 'rgb-png-bytes
+                           "invalid pixel buffer or geometry"
+                           "width"
+                           width
+                           "height"
+                           height
+                           "stride"
+                           stride
+                           "channels"
+                           channels))
   (define row-size (add1 (* width channels)))
   (define raw (make-bytes (* height row-size) 0))
   (for ([y (in-range height)])

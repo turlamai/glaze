@@ -40,7 +40,8 @@
 ;;   racket scripts/webview-e2e.rkt          (macOS / Windows)
 ;;   xvfb-run -a racket scripts/webview-e2e.rkt   (Linux)
 
-(require racket/file
+(require racket/port
+         racket/file
          racket/list
          racket/string
          racket/tcp
