@@ -10,7 +10,7 @@ Open defects at baseline: #169 native/HTTP permission parity, #172 CSP and third
 
 ## Downstream inventory
 
-Repository trees on main show Glaze configuration in taskly, booklight, podlens, relaypilot, layerly and termpilot. Some also retain Rivet configuration; presence does not establish which runtime ships. gptp-studio has a Glaze validation document but Rivet configuration; autarx, fulcrum, movebit, syncpilot, flashpilot and threadly retain Rivet configuration. Publy and postly require separate inspection before classification. This is a sampled inventory, not an exhaustive dependency graph.
+Repository trees on main show Glaze configuration in taskly, booklight, podlens, layerly and termpilot. Some also retain Rivet configuration; presence does not establish which runtime ships. gptp-studio has a Glaze validation document but Rivet configuration; autarx, fulcrum, movebit, syncpilot, flashpilot and threadly retain Rivet configuration. Publy and postly require separate inspection before classification. This is a sampled inventory, not an exhaustive dependency graph.
 
 For each consumer record repository, commit, runtime actually selected by release workflow, pinned framework version, supported OS/architecture, installer identity, last shipped version and evidence links. Do not delete legacy files until release and upgrade paths no longer depend on them. Private consumers should run the same contract in their own CI without granting public PRs access to secrets.
 
