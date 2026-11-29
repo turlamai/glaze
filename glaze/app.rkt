@@ -223,6 +223,7 @@
                          #:title [title "Glaze"]
                          #:width [width 1024]
                          #:height [height 768]
+                         #:appearance [appearance 'system]
                          #:window-state [state-path #f]
                          #:native-transport [native-transport #f]
                          #:capability [capability #f]
@@ -292,6 +293,7 @@
                  #:title title
                  #:width width
                  #:height height
+                 #:appearance appearance
                  #:window-state state-path
                  #:native-transport window-transport
                  #:on-close (lambda ()
@@ -351,6 +353,7 @@
                  #:on-error [on-error #f]
                  #:current-version [current-version "0.0.0"]
                  #:app-id [app-id #f]
+                 #:appearance [appearance 'system]
                  #:window-state [window-state-option #f]
                  #:transport [transport 'http]
                  #:on-ready [on-ready (lambda (wv url) (void))])
@@ -358,6 +361,8 @@
    (lambda ()
      (when (and authority (not (capability? authority)))
        (raise-argument-error 'run-app "(or/c #f capability?)" authority))
+     (unless (memq appearance '(system light dark))
+       (raise-argument-error 'run-app "(or/c 'system 'light 'dark)" appearance))
      (unless (memq transport '(http native))
        (raise-argument-error 'run-app "(or/c 'http 'native)" transport))
      (define native? (eq? transport 'native))
@@ -509,6 +514,7 @@
                             #:title title
                             #:width width
                             #:height height
+                            #:appearance appearance
                             #:window-state state-path
                             #:native-transport native-transport-handle
                             #:on-close (make-on-close))))
