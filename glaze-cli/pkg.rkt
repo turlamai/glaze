@@ -260,25 +260,33 @@
 
 ;; Headless diagnostics cannot attest an application's effective policy.
 ;; Keep platform readiness separate from configuration and enforcement.
-(define (csp-report webview [os (system-type 'os)]
-                    [linux-probe (lambda ()
-                                   ((dynamic-require 'glaze/webview/webview-linux
-                                                     'native-csp-supported?)))])
+(define (csp-report webview
+                    [os (system-type 'os)]
+                    [linux-probe
+                     (lambda ()
+                       ((dynamic-require 'glaze/webview/webview-linux 'native-csp-supported?)))])
   (define native-supported?
     (and (hash-ref webview 'supported #f)
          (case os
            [(windows macosx) #t]
-           [(unix) (with-handlers ([exn:fail? (lambda (_) #f)]) (and (linux-probe) #t))]
+           [(unix)
+            (with-handlers ([exn:fail? (lambda (_) #f)])
+              (and (linux-probe) #t))]
            [else #f])))
-  (hash 'http-supported #t
-        'native-supported native-supported?
-        'configured "unknown"
-        'enforcement "not-verified"
-        'diagnostic
-        (cond
-          [native-supported? "Native response APIs available; verify the application in a real window."]
-          [(not (hash-ref webview 'supported #f)) "Native WebView unavailable."]
-          [else "Native CSP response APIs unavailable; use HTTP transport or upgrade the backend."])))
+  (hash
+   'http-supported
+   #t
+   'native-supported
+   native-supported?
+   'configured
+   "unknown"
+   'enforcement
+   "not-verified"
+   'diagnostic
+   (cond
+     [native-supported? "Native response APIs available; verify the application in a real window."]
+     [(not (hash-ref webview 'supported #f)) "Native WebView unavailable."]
+     [else "Native CSP response APIs unavailable; use HTTP transport or upgrade the backend."])))
 
 ;; Parsed entries -> non-canonical owners of glaze bits: any discovered
 ;; glaze-related package whose registry name is not exactly "glaze".

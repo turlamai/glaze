@@ -638,11 +638,10 @@
     (start-native-transport #:api '()
                             #:content-security-policy policy
                             #:content-security-policy-report-only "default-src 'self'"))
-  (dynamic-wind
-   void
-   (lambda ()
-     (string-set! policy 0 #\X)
-     (check-equal? (native-transport-csp-headers transport)
-                   '(("Content-Security-Policy" . "script-src 'none'")
-                     ("Content-Security-Policy-Report-Only" . "default-src 'self'"))))
-   (lambda () (native-transport-shutdown! transport))))
+  (dynamic-wind void
+                (lambda ()
+                  (string-set! policy 0 #\X)
+                  (check-equal? (native-transport-csp-headers transport)
+                                '(("Content-Security-Policy" . "script-src 'none'")
+                                  ("Content-Security-Policy-Report-Only" . "default-src 'self'"))))
+                (lambda () (native-transport-shutdown! transport))))

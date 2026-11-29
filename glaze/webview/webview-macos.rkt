@@ -255,7 +255,7 @@
        ;; response path for applications that did not request a policy.
        (define fields (tell (tell NSMutableDictionary alloc) init))
        (for ([entry (in-list (cons (cons "Content-Type" mime-str)
-                                  (cons (cons "X-Content-Type-Options" "nosniff") csp-headers)))])
+                                   (cons (cons "X-Content-Type-Options" "nosniff") csp-headers)))])
          (define key (->nsstring (car entry)))
          (define value (->nsstring (cdr entry)))
          (tellv fields setObject: #:type _id value forKey: #:type _id key)

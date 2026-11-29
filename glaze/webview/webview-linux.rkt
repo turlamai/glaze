@@ -185,21 +185,24 @@
 (define webkit_uri_scheme_response_new
   (maybe-bind webkit-lib "webkit_uri_scheme_response_new" (_fun _pointer _int64 -> _pointer)))
 (define webkit_uri_scheme_response_set_content_type
-  (maybe-bind webkit-lib "webkit_uri_scheme_response_set_content_type" (_fun _pointer _string -> _void)))
+  (maybe-bind webkit-lib
+              "webkit_uri_scheme_response_set_content_type"
+              (_fun _pointer _string -> _void)))
 (define webkit_uri_scheme_response_set_http_headers
-  (maybe-bind webkit-lib "webkit_uri_scheme_response_set_http_headers" (_fun _pointer _pointer -> _void)))
+  (maybe-bind webkit-lib
+              "webkit_uri_scheme_response_set_http_headers"
+              (_fun _pointer _pointer -> _void)))
 (define webkit_uri_scheme_request_finish_with_response
-  (maybe-bind webkit-lib "webkit_uri_scheme_request_finish_with_response" (_fun _pointer _pointer -> _void)))
+  (maybe-bind webkit-lib
+              "webkit_uri_scheme_request_finish_with_response"
+              (_fun _pointer _pointer -> _void)))
 (define soup_message_headers_new
   (maybe-bind soup-lib "soup_message_headers_new" (_fun _int -> _pointer)))
 (define soup_message_headers_append
   (maybe-bind soup-lib "soup_message_headers_append" (_fun _pointer _string _string -> _void)))
-(define g_object_unref
-  (maybe-bind gobject-lib "g_object_unref" (_fun _pointer -> _void)))
-(define g_bytes_new
-  (maybe-bind glib-lib "g_bytes_new" (_fun _bytes _uintptr -> _pointer)))
-(define g_bytes_unref
-  (maybe-bind glib-lib "g_bytes_unref" (_fun _pointer -> _void)))
+(define g_object_unref (maybe-bind gobject-lib "g_object_unref" (_fun _pointer -> _void)))
+(define g_bytes_new (maybe-bind glib-lib "g_bytes_new" (_fun _bytes _uintptr -> _pointer)))
+(define g_bytes_unref (maybe-bind glib-lib "g_bytes_unref" (_fun _pointer -> _void)))
 (define g_memory_input_stream_new_from_bytes
   (maybe-bind gio-lib "g_memory_input_stream_new_from_bytes" (_fun _pointer -> _pointer)))
 
@@ -447,8 +450,7 @@
   (when native-transport
     (unless (and native-transport? native-transport)
       (raise-argument-error 'open-webview "native-transport?" native-transport))
-    (when (and (pair? (native-transport-csp-headers native-transport))
-               (not (native-csp-supported?)))
+    (when (and (pair? (native-transport-csp-headers native-transport)) (not (native-csp-supported?)))
       (error 'open-webview "native CSP requires WebKitGTK response APIs and matching libsoup"))
     ;; The native transport needs the scheme registration, the user content
     ;; manager, and evaluate_javascript; fail before any window exists.
