@@ -199,7 +199,7 @@
                       #:height [height 768]
                       #:devtools? [devtools? #f]
                       #:appearance [appearance 'system]
-                     #:window-state [state-path #f]
+                      #:window-state [state-path #f]
                       #:native-transport [native-transport #f]
                       #:on-close [on-close (lambda () (void))])
   (validate-appearance 'open-webview appearance)
@@ -318,7 +318,9 @@
   (validate-appearance 'webview-set-appearance! mode)
   (and (not (webview-closed? wv))
        ((ref 'set-appearance!) (webview-handle wv) mode)
-       (begin (hash-set! appearance-registry wv mode) #t)))
+       (begin
+         (hash-set! appearance-registry wv mode)
+         #t)))
 
 (define (webview-set-title! wv t)
   ((ref 'set-title!) (webview-handle wv) t))

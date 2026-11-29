@@ -936,9 +936,11 @@
       (case mode
         [(system) #f]
         [(light dark)
-         (tell NSAppearance appearanceNamed:
+         (tell NSAppearance
+               appearanceNamed:
                #:type _id
-               (->nsstring (if (eq? mode 'dark) "NSAppearanceNameDarkAqua" "NSAppearanceNameAqua")))]))
+               (->nsstring
+                (if (eq? mode 'dark) "NSAppearanceNameDarkAqua" "NSAppearanceNameAqua")))]))
     (and (or (eq? mode 'system) appearance)
          (begin
            (tellv window setAppearance: #:type _id appearance)

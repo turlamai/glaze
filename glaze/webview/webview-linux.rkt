@@ -729,7 +729,8 @@
 (define gdk_screen_get_height (maybe-bind gdk-lib "gdk_screen_get_height" (_fun _pointer -> _int)))
 
 ;; GTK3 theme preference is process-wide, not per-window.
-(define (set-appearance! wv mode) (eq? mode 'system))
+(define (set-appearance! wv mode)
+  (eq? mode 'system))
 
 (define (set-title! wv t)
   (gtk_window_set_title (lin:webview-window wv) t))

@@ -50,7 +50,8 @@
 (define (capture! h [dest #f])
   #f)
 
-(define (set-appearance! h mode) #f)
+(define (set-appearance! h mode)
+  #f)
 
 (define (set-title! h t)
   (void))

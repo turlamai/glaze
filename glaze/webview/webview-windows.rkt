@@ -102,8 +102,9 @@
     [(and hwnd DwmSetWindowAttribute)
      (define enabled (malloc _int32 'atomic))
      (ptr-set! enabled _int32 (if (eq? mode 'light) 0 1))
-     (or (zero? (DwmSetWindowAttribute hwnd DWMWA_USE_IMMERSIVE_DARK_MODE enabled (ctype-sizeof _int32)))
-         (eq? mode 'system))]
+     (or
+      (zero? (DwmSetWindowAttribute hwnd DWMWA_USE_IMMERSIVE_DARK_MODE enabled (ctype-sizeof _int32)))
+      (eq? mode 'system))]
     [else (eq? mode 'system)]))
 (define loader
   (or (with-handlers ([exn:fail? (lambda (e) #f)])
@@ -756,7 +757,17 @@
     (CoInitialize #f))
 
   (define wv
-    (win:webview (box #f) #f #f url (box #f) (box #f) (box #f) #f (make-async-channel #f) on-close appearance))
+    (win:webview (box #f)
+                 #f
+                 #f
+                 url
+                 (box #f)
+                 (box #f)
+                 (box #f)
+                 #f
+                 (make-async-channel #f)
+                 on-close
+                 appearance))
   (define instance (GetModuleHandleW #f))
 
   ;; controller callback: AddRef both interfaces into the handle, Navigate,
@@ -1069,7 +1080,9 @@
 
 (define (set-appearance! wv mode)
   (and (apply-titlebar-theme! (win:webview-hwnd wv) mode)
-       (begin (set-win:webview-appearance! wv mode) #t)))
+       (begin
+         (set-win:webview-appearance! wv mode)
+         #t)))
 
 (define (set-title! wv t)
   (define hwnd (unbox (win:webview-hwnd-box wv)))
