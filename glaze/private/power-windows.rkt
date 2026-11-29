@@ -5,16 +5,17 @@
 (require ffi/unsafe
          "../ffi-discovery.rkt")
 
-(provide supported? acquire!)
+(provide supported?
+         acquire!)
 
 (define kernel (ffi-lib* "kernel32" '(#f)))
 (define (bind name type)
   (and kernel (get-ffi-obj name kernel type (lambda () #f))))
 ;; REASON_CONTEXT has a DWORD version, DWORD flags and a union whose
 ;; largest member is the detailed reason (two pointers and two DWORDs).
-(define-cstruct _reason-context
-  ([version _uint32] [flags _uint32] [reason _pointer]
-   [reserved1 _uintptr] [reserved2 _uintptr]))
+(define-cstruct
+ _reason-context
+ ([version _uint32] [flags _uint32] [reason _pointer] [reserved1 _uintptr] [reserved2 _uintptr]))
 (define create-request (bind "PowerCreateRequest" (_fun _reason-context-pointer -> _pointer)))
 (define set-request (bind "PowerSetRequest" (_fun _pointer _int -> _bool)))
 (define clear-request (bind "PowerClearRequest" (_fun _pointer _int -> _bool)))
@@ -37,4 +38,6 @@
                    ;; Closing the handle also removes all its assertions.
                    (clear-request handle request-type)
                    (close-handle handle))]
-                [else (close-handle handle) #f])))))
+                [else
+                 (close-handle handle)
+                 #f])))))

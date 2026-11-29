@@ -17,10 +17,9 @@
 (test-case "real assertions can be released exactly once when available"
   (define token (keep-awake-acquire! "Glaze power test"))
   (when token
-    (dynamic-wind
-     void
-     (lambda ()
-       (check-true (keep-awake-token? token))
-       (check-true (keep-awake-release! token))
-       (check-false (keep-awake-release! token)))
-     (lambda () (keep-awake-release! token)))))
+    (dynamic-wind void
+                  (lambda ()
+                    (check-true (keep-awake-token? token))
+                    (check-true (keep-awake-release! token))
+                    (check-false (keep-awake-release! token)))
+                  (lambda () (keep-awake-release! token)))))
