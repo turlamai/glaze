@@ -92,6 +92,8 @@ charter.
 | `webview-restore-state!` | stable | |
 | `webview-save-state!` | stable | |
 | `webview-screen-area` | stable | |
+| `webview-appearance` | stable | Requested native appearance, not effective OS color. |
+| `webview-set-appearance!` | stable | Returns #f for unsupported modes. |
 | `webview-set-fullscreen!` | stable | |
 | `webview-set-menu!` | stable | |
 | `webview-set-size!` | stable | |
@@ -429,3 +431,17 @@ shim cannot silently grow back.
 | `wstr-parts` | glaze/services | glaze/private/win32-strings |
 
 <!-- reviewed-layer-classification:end -->
+
+### Window appearance
+
+`open-window`, `open-webview`, `run-app` and `open-app-window` accept
+`#:appearance 'system` (default), `'light` or `'dark`.
+Runtime changes use `webview-set-appearance!`; `webview-appearance`
+returns the last accepted request, not the effective OS appearance.
+macOS applies NSAppearance to the window and WKWebView. Windows supports
+system and light title-bar requests through DWM; explicit dark is not yet
+supported. Linux retains the system GTK theme because a process-wide
+GTK preference would affect unrelated windows. Neither Windows WebView2
+content synchronization nor Linux per-window overrides are implemented.
+Unsupported explicit startup requests fail; runtime requests return #f.
+Applications should use CSS color-scheme for their own content styling.
