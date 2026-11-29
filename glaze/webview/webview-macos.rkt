@@ -70,6 +70,7 @@
          url
          capture!
          set-title!
+         set-appearance!
          set-size!
          set-fullscreen!
          geometry
@@ -106,6 +107,7 @@
               NSMenuItem
               NSScreen
               NSWindow
+              NSAppearance
               NSView
               NSNotification
               NSObject
@@ -746,6 +748,7 @@
                       #:width [width 1024]
                       #:height [height 768]
                       #:devtools? [devtools? #f]
+                      #:appearance [appearance 'system]
                       #:native-transport [native-transport #f]
                       #:on-close [on-close (lambda () (void))])
   (unless (supported?)
@@ -810,6 +813,8 @@
          #:type _uint
          (bitwise-ior NSViewWidthSizable NSViewHeightSizable))
   (tellv window setContentView: #:type _id webview)
+  (unless (apply-appearance! window webview appearance)
+    (error 'open-webview "requested macOS appearance unavailable"))
   ;; #:devtools? makes WKWebView inspectable (macOS 13+); on older systems
   ;; web inspectors need a bundle-local override — ignored here.
   (when (and devtools? (tell webview respondsToSelector: #:type _SEL (selector setInspectable:)))
@@ -925,6 +930,24 @@
         (and ok? path))))))
 
 ;; ---- window controls ----
+(define (apply-appearance! window view mode)
+  (with-handlers ([exn:fail? (lambda (_) #f)])
+    (define appearance
+      (case mode
+        [(system) #f]
+        [(light dark)
+         (tell NSAppearance appearanceNamed:
+               #:type _id
+               (->nsstring (if (eq? mode 'dark) "NSAppearanceNameDarkAqua" "NSAppearanceNameAqua")))]))
+    (and (or (eq? mode 'system) appearance)
+         (begin
+           (tellv window setAppearance: #:type _id appearance)
+           (tellv view setAppearance: #:type _id appearance)
+           #t))))
+
+(define (set-appearance! wv mode)
+  (apply-appearance! (mac:webview-window wv) (mac:webview-webview wv) mode))
+
 (define (set-title! wv t)
   (tellv (mac:webview-window wv) setTitle: (->nsstring t)))
 

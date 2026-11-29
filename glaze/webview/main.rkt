@@ -27,6 +27,8 @@
          webview-url
          webview-capture!
          webview-set-title!
+         webview-appearance
+         webview-set-appearance!
          webview-set-size!
          webview-set-fullscreen!
          webview-window-state
@@ -104,6 +106,11 @@
 ;; Every successfully opened window, weakly held: closed + collected windows
 ;; disappear from all-webviews on their own.
 (define open-registry (make-weak-hasheq))
+(define appearance-registry (make-weak-hasheq))
+
+(define (validate-appearance who mode)
+  (unless (memq mode '(system light dark))
+    (raise-argument-error who "(or/c 'system 'light 'dark)" mode)))
 
 ;; Pick the backend module path for the current OS.
 (define (backend-module-path)
@@ -138,6 +145,7 @@
                                                                  url
                                                                  capture!
                                                                  set-title!
+                                                                 set-appearance!
                                                                  set-size!
                                                                  set-fullscreen!
                                                                  geometry
@@ -171,6 +179,7 @@
                      #:width [width 1024]
                      #:height [height 768]
                      #:devtools? [devtools? #f]
+                     #:appearance [appearance 'system]
                      #:window-state [state-path #f]
                      #:native-transport [native-transport #f]
                      #:on-close [on-close (lambda () (void))])
@@ -179,6 +188,7 @@
                 #:width width
                 #:height height
                 #:devtools? devtools?
+                #:appearance appearance
                 #:window-state state-path
                 #:native-transport native-transport
                 #:on-close on-close))
@@ -188,9 +198,11 @@
                       #:width [width 1024]
                       #:height [height 768]
                       #:devtools? [devtools? #f]
-                      #:window-state [state-path #f]
+                      #:appearance [appearance 'system]
+                     #:window-state [state-path #f]
                       #:native-transport [native-transport #f]
                       #:on-close [on-close (lambda () (void))])
+  (validate-appearance 'open-webview appearance)
   (when native-transport
     (unless (native-transport? native-transport)
       (raise-argument-error 'open-webview "native-transport?" native-transport)))
@@ -227,6 +239,7 @@
                                         (window-state-height normalized-state)
                                         height)
                            #:devtools? devtools?
+                           #:appearance appearance
                            #:native-transport native-transport
                            #:on-close save-before-close)))
   ;; WebView2 can abort controller creation with E_ABORT when its runtime is
@@ -250,6 +263,7 @@
      (set-box! handle-box h)
      (define wv (webview (detected-backend) h))
      (hash-set! open-registry wv #t)
+     (hash-set! appearance-registry wv appearance)
      (when normalized-state
        (webview-set-window-state! wv normalized-state))
      wv]
@@ -295,6 +309,17 @@
   ((ref 'capture!) (webview-handle wv) dest))
 
 ;; ---- window controls ----
+(define (webview-appearance wv)
+  (hash-ref appearance-registry wv 'system))
+
+;; Return #t only when the backend accepts the requested appearance.
+;; An unsupported request leaves the previous mode intact.
+(define (webview-set-appearance! wv mode)
+  (validate-appearance 'webview-set-appearance! mode)
+  (and (not (webview-closed? wv))
+       ((ref 'set-appearance!) (webview-handle wv) mode)
+       (begin (hash-set! appearance-registry wv mode) #t)))
+
 (define (webview-set-title! wv t)
   ((ref 'set-title!) (webview-handle wv) t))
 (define (webview-set-size! wv width height)

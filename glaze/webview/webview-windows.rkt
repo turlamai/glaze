@@ -63,6 +63,7 @@
          url
          capture!
          set-title!
+         set-appearance!
          set-size!
          set-fullscreen!
          geometry
@@ -95,12 +96,15 @@
                     (lambda () #f))))
 (define DWMWA_USE_IMMERSIVE_DARK_MODE 20)
 
-(define (apply-system-titlebar-theme! hwnd)
-  (when (and hwnd DwmSetWindowAttribute)
-    (define enabled (malloc _int32 'atomic))
-    (ptr-set! enabled _int32 1)
-    (DwmSetWindowAttribute hwnd DWMWA_USE_IMMERSIVE_DARK_MODE enabled (ctype-sizeof _int32)))
-  (void))
+(define (apply-titlebar-theme! hwnd mode)
+  (cond
+    [(eq? mode 'dark) #f] ; documented DWM flag does not force dark mode
+    [(and hwnd DwmSetWindowAttribute)
+     (define enabled (malloc _int32 'atomic))
+     (ptr-set! enabled _int32 (if (eq? mode 'light) 0 1))
+     (or (zero? (DwmSetWindowAttribute hwnd DWMWA_USE_IMMERSIVE_DARK_MODE enabled (ctype-sizeof _int32)))
+         (eq? mode 'system))]
+    [else (eq? mode 'system)]))
 (define loader
   (or (with-handlers ([exn:fail? (lambda (e) #f)])
         (ffi-lib loader-path))
@@ -490,7 +494,8 @@
                   closed?-box
                   [thread #:mutable]
                   [deliver-queue #:mutable]
-                  on-close)
+                  on-close
+                  [appearance #:mutable])
   #:transparent)
 
 ;; WebView2 locks its user-data folder and keeps the lock briefly after
@@ -533,8 +538,9 @@
                        (resize-controller! wv hwnd))
                      0]
                     [(or (= msg WM_SETTINGCHANGE) (= msg WM_THEMECHANGED))
-                     (when (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f)
-                       (apply-system-titlebar-theme! hwnd))
+                     (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
+                     (when wv
+                       (apply-titlebar-theme! hwnd (win:webview-appearance wv)))
                      (DefWindowProcW hwnd msg w l)]
                     [(= msg WM_COMMAND)
                      ;; Menu bar selection: LOWORD(wParam) is the menu id.
@@ -736,10 +742,13 @@
                       #:width [width 1024]
                       #:height [height 768]
                       #:devtools? [devtools? #f]
+                      #:appearance [appearance 'system]
                       #:native-transport [native-transport #f]
                       #:on-close [on-close (lambda () (void))])
   (unless (supported?)
     (error 'open-webview "WebView2 backend unavailable"))
+  (when (eq? appearance 'dark)
+    (error 'open-webview "forcing Windows dark title bar is not supported"))
   (when native-transport
     (unless (native-transport? native-transport)
       (raise-argument-error 'open-webview "native-transport?" native-transport)))
@@ -747,7 +756,7 @@
     (CoInitialize #f))
 
   (define wv
-    (win:webview (box #f) #f #f url (box #f) (box #f) (box #f) #f (make-async-channel #f) on-close))
+    (win:webview (box #f) #f #f url (box #f) (box #f) (box #f) #f (make-async-channel #f) on-close appearance))
   (define instance (GetModuleHandleW #f))
 
   ;; controller callback: AddRef both interfaces into the handle, Navigate,
@@ -929,7 +938,8 @@
                          #f))
       (set-box! (win:webview-hwnd-box wv) hwnd)
       (hash-set! wndprocs (cast hwnd _pointer _uintptr) wv)
-      (apply-system-titlebar-theme! hwnd)
+      (unless (apply-titlebar-theme! hwnd appearance)
+        (error 'open-webview "requested Windows title bar appearance unavailable"))
       (ShowWindow hwnd SW_SHOW)
 
       (define data-folder (wstr (path->string (new-webview2-data-folder))))
@@ -1056,6 +1066,10 @@
 (define SW_MAXIMIZE 3)
 (define SW_RESTORE 9)
 (define SW_SHOWNORMAL 1)
+
+(define (set-appearance! wv mode)
+  (and (apply-titlebar-theme! (win:webview-hwnd wv) mode)
+       (begin (set-win:webview-appearance! wv mode) #t)))
 
 (define (set-title! wv t)
   (define hwnd (unbox (win:webview-hwnd-box wv)))
