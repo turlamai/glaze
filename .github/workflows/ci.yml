@@ -35,6 +35,22 @@ jobs:
           GLAZE_TEST_NO_TRAY: ${{ runner.os == 'macOS' && '1' || '' }}
         run: raco test glaze-test/
 
+      - name: Deterministic power lifecycle tests
+        run: raco test glaze/power.rkt
+
+      - name: Native power assertion readback
+        if: matrix.racket-version == '9.3'
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          status=0
+          racket scripts/power-readback.rkt || status=$?
+          if [ "$status" -eq 77 ]; then
+            echo "::warning::Native power readback unavailable on this runner; manual acceptance required."
+          elif [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+
       - name: License compliance gate
         if: matrix.os == 'ubuntu-24.04' && matrix.racket-version == '9.3'
         shell: bash
