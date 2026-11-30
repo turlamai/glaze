@@ -44,7 +44,14 @@ jobs:
         timeout-minutes: 2
         run: |
           status=0
-          racket scripts/power-readback.rkt || status=$?
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            # Hosted runners usually lack an interactive logind session.
+            # Root can acquire the real inhibitor without a polkit prompt.
+            # Preserve the installed Racket environment and executable path.
+            sudo --preserve-env=PATH,HOME "$(command -v racket)" scripts/power-readback.rkt || status=$?
+          else
+            racket scripts/power-readback.rkt || status=$?
+          fi
           if [ "$status" -eq 77 ]; then
             echo "::warning::Native power readback unavailable on this runner; manual acceptance required."
           elif [ "$status" -ne 0 ]; then
