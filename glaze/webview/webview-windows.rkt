@@ -828,14 +828,21 @@
          ;; in-flight controller work and the runtime delivers E_ABORT
          ;; through this callback. Once the window is marked closed that
          ;; abort is expected teardown, not a creation failure.
-         [(and (= errcode E_ABORT) (unbox (win:webview-closed?-box wv)))
-          (log "controller E_ABORT during teardown ignored (glaze#146)")]
+         [(unbox (win:webview-closed?-box wv))
+          ;; The callback owns the incoming reference. Close a late successful
+          ;; controller without retaining it or wiring the application bridge.
+          (when (and (= errcode S_OK) controller)
+            (define close-ctrl (cast (vtfn controller 24) _fpointer (_fun _pointer -> _int32)))
+            (close-ctrl controller))
+          (log "late controller callback ignored during teardown")]
          [(not (= errcode 0))
           (begin
             (log "controller callback error 0x~x" (bitwise-and errcode #xffffffff))
             (set-box!
              (win:webview-error-box wv)
-             (error 'open-webview "CreateController failed: 0x~x" (bitwise-and errcode #xffffffff))))]
+             (exn:fail (format "open-webview: CreateController failed: 0x~x"
+                               (bitwise-and errcode #xffffffff))
+                       (current-continuation-marks))))]
          [else
           (let ()
             ;; AddRef keeps them valid beyond the callback (same STA thread).
@@ -848,7 +855,9 @@
                   (log "get_CoreWebView2 failed 0x~x" (bitwise-and hr #xffffffff))
                   (set-box!
                    (win:webview-error-box wv)
-                   (error 'open-webview "get_CoreWebView2 failed: 0x~x" (bitwise-and hr #xffffffff))))
+                   (exn:fail (format "open-webview: get_CoreWebView2 failed: 0x~x"
+                                       (bitwise-and hr #xffffffff))
+                               (current-continuation-marks))))
                 (let ()
                   (addref cwv)
                   (set-win:webview-cwv-box! wv cwv)
@@ -929,20 +938,28 @@
     (make-com-handler
      IID-EnvHandler
      (lambda (errcode env)
-       (if (not (= errcode 0))
-           (begin
-             (log "environment callback error 0x~x" (bitwise-and errcode #xffffffff))
-             (set-box! (win:webview-error-box wv)
-                       (error 'open-webview
-                              "CreateEnvironment failed: 0x~x"
-                              (bitwise-and errcode #xffffffff))))
-           (let ()
-             (define addref (cast (vtfn env 1) _fpointer (_fun _pointer -> _uint32)))
-             (addref env)
-             (set-box! env-box env)
-             (define create-ctrl
-               (cast (vtfn env 3) _fpointer (_fun _pointer _pointer _pointer -> _int32)))
-             (create-ctrl env (unbox (win:webview-hwnd-box wv)) ctrl-handler))))))
+       (cond
+         [(unbox (win:webview-closed?-box wv))
+          ;; Never create a controller using the destroyed parent HWND.
+          (log "late environment callback ignored during teardown")]
+         [(not (= errcode S_OK))
+          (log "environment callback error 0x~x" (bitwise-and errcode #xffffffff))
+          (set-box! (win:webview-error-box wv)
+                    (exn:fail (format "open-webview: CreateEnvironment failed: 0x~x"
+                                      (bitwise-and errcode #xffffffff))
+                              (current-continuation-marks)))]
+         [else
+          (define addref (cast (vtfn env 1) _fpointer (_fun _pointer -> _uint32)))
+          (addref env)
+          (set-box! env-box env)
+          (define create-ctrl
+            (cast (vtfn env 3) _fpointer (_fun _pointer _pointer _pointer -> _int32)))
+          (define hr (create-ctrl env (unbox (win:webview-hwnd-box wv)) ctrl-handler))
+          (unless (= hr S_OK)
+            (set-box! (win:webview-error-box wv)
+                      (exn:fail (format "open-webview: CreateController request failed: 0x~x"
+                                        (bitwise-and hr #xffffffff))
+                                (current-continuation-marks))))]))))
 
   ;; Init runs on the calling thread so COM callbacks fire during our own
   ;; PeekMessage pump.
