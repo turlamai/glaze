@@ -92,7 +92,9 @@
                 (set! active (add1 active))
                 (lambda ()
                   (and (not fail-release?)
-                       (begin (set! active (sub1 active)) #t))))))]
+                       (begin
+                         (set! active (sub1 active))
+                         #t))))))]
       [else #f]))
 
   (parameterize ([current-backend-override mock-backend])
@@ -109,21 +111,18 @@
       (check-exn exn:fail?
                  (lambda ()
                    (call-with-keep-awake "exception"
-                     (lambda ()
-                       (check-equal? active 1)
-                       (error 'test "expected")))))
+                                         (lambda ()
+                                           (check-equal? active 1)
+                                           (error 'test "expected")))))
       (check-equal? active 0))
     (test-case "scoped assertion preserves multiple return values"
-      (check-equal? (call-with-values
-                     (lambda () (call-with-keep-awake "values" (lambda () (values 1 2))))
-                     list)
-                    '(1 2))
+      (check-equal?
+       (call-with-values (lambda () (call-with-keep-awake "values" (lambda () (values 1 2)))) list)
+       '(1 2))
       (check-equal? active 0))
     (test-case "failed acquisition never runs critical work"
       (define ran? #f)
-      (check-exn exn:fail?
-                 (lambda ()
-                   (call-with-keep-awake "denied" (lambda () (set! ran? #t)))))
+      (check-exn exn:fail? (lambda () (call-with-keep-awake "denied" (lambda () (set! ran? #t)))))
       (check-false ran?)
       (check-equal? active 0))
     (test-case "failed release keeps token available for retry"
