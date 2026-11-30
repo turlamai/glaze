@@ -92,6 +92,20 @@
   (log (format "window class icons: big=0x~x small=0x~x" big small))
   (and (exact-positive-integer? big) (exact-positive-integer? small)))
 
+;; Read actual DWM attributes instead of trusting the requested mode.
+;; The caller only requires readback on a runtime that accepted dark mode.
+(define (windows-caption-color wv attribute)
+  (define get-attribute
+    (get-ffi-obj "DwmGetWindowAttribute"
+                 (ffi-lib "dwmapi")
+                 (_fun _pointer _uint32 _pointer _uint32 -> _int32)))
+  (define hwnd
+    ((dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd) (webview-handle wv)))
+  (define out (malloc _uint32 'atomic))
+  (and hwnd
+       (zero? (get-attribute hwnd attribute out (ctype-sizeof _uint32)))
+       (ptr-ref out _uint32)))
+
 ;; ---- window: open, resource load, capture, close, navigation policy ----
 
 (define dir (make-temporary-file "glaze-e2e-~a" 'directory))
@@ -160,7 +174,12 @@
     (define accepted? (webview-set-appearance! wv mode))
     (log (format "appearance: Windows ~a accepted=~s" mode accepted?))
     (check! (format "appearance: Windows ~a request state" mode)
-            (eq? (webview-appearance wv) (if accepted? mode before))))
+            (eq? (webview-appearance wv) (if accepted? mode before)))
+    (when (and accepted? (eq? mode 'dark))
+      (check! "appearance: DWM dark caption readback"
+              (equal? (windows-caption-color wv 35) #x202020))
+      (check! "appearance: DWM white caption text readback"
+              (equal? (windows-caption-color wv 36) #xFFFFFF))))
   (check! "appearance: Windows system restoration" (eq? (webview-appearance wv) 'system)))
 (when (eq? (system-type 'os) 'unix)
   (check! "appearance: unsupported GTK override rejected" (not (webview-set-appearance! wv 'dark)))
