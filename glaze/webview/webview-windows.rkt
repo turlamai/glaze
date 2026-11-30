@@ -601,7 +601,9 @@
                         (teardown-controller! wv)
                         (DestroyWindow-maybe hwnd)]
                        [else (DefWindowProcW hwnd msg w l)])]
-                    [(= msg WM_DESTROY) 0]
+                    [(= msg WM_DESTROY)
+                     (hash-remove! wndprocs (cast hwnd _pointer _uintptr))
+                     0]
                     [else (DefWindowProcW hwnd msg w l)]))
                 (_fun _pointer _uint _uintptr _intptr -> _intptr)))
 
@@ -1154,10 +1156,18 @@
 (define SW_SHOWNORMAL 1)
 
 (define (set-appearance! wv mode)
-  (and (apply-titlebar-theme! (win:webview-hwnd wv) mode)
-       (begin
-         (set-win:webview-appearance! wv mode)
-         #t)))
+  (define hwnd (win:webview-hwnd wv))
+  (and hwnd
+       (not (unbox (win:webview-closed?-box wv)))
+       (cond
+         [(apply-titlebar-theme! hwnd mode)
+          (set-win:webview-appearance! wv mode)
+          #t]
+         [else
+          ;; A partial DWM update may have reset the previous caption colors.
+          ;; Restore the last accepted request, subject to accessibility.
+          (apply-titlebar-theme! hwnd (win:webview-appearance wv))
+          #f])))
 
 (define (set-title! wv t)
   (define hwnd (unbox (win:webview-hwnd-box wv)))
