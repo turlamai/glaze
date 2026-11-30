@@ -146,6 +146,26 @@
   (check! "window icon: window class carries the executable's icon"
           (windows-window-class-has-icon? wv)))
 
+;; Exercise the appearance request contract independently of page styling.
+(check! "appearance: defaults to system" (eq? (webview-appearance wv) 'system))
+(when (eq? (system-type 'os) 'macosx)
+  (for ([mode (in-list '(dark light system))])
+    (check! (format "appearance: macOS accepts ~a" mode) (webview-set-appearance! wv mode))
+    (check! (format "appearance: macOS records ~a" mode) (eq? (webview-appearance wv) mode))))
+(when (eq? (system-type 'os) 'windows)
+  ;; Windows runners may lack Windows 11 caption attributes or use high
+  ;; contrast. In either case failure must preserve the recorded request.
+  (for ([mode (in-list '(dark light system))])
+    (define before (webview-appearance wv))
+    (define accepted? (webview-set-appearance! wv mode))
+    (log (format "appearance: Windows ~a accepted=~s" mode accepted?))
+    (check! (format "appearance: Windows ~a request state" mode)
+            (eq? (webview-appearance wv) (if accepted? mode before))))
+  (check! "appearance: Windows system restoration" (eq? (webview-appearance wv) 'system)))
+(when (eq? (system-type 'os) 'unix)
+  (check! "appearance: unsupported GTK override rejected" (not (webview-set-appearance! wv 'dark)))
+  (check! "appearance: GTK request remains system" (eq? (webview-appearance wv) 'system)))
+
 (define geometry-ready? (wait-until (lambda () (webview-window-state wv)) 10))
 (check! "window geometry is observable" geometry-ready?)
 (check! "virtual desktop is observable" (screen-area? (webview-screen-area)))
