@@ -987,10 +987,15 @@
                          #f
                          instance
                          #f))
+      (unless hwnd
+        (error 'open-webview "CreateWindowExW failed"))
       (set-box! (win:webview-hwnd-box wv) hwnd)
-      (hash-set! wndprocs (cast hwnd _pointer _uintptr) wv)
       (unless (apply-titlebar-theme! hwnd appearance)
+        ;; No controller or close callback has been registered yet.
+        (DestroyWindow-maybe hwnd)
+        (set-box! (win:webview-hwnd-box wv) #f)
         (error 'open-webview "requested Windows title bar appearance unavailable"))
+      (hash-set! wndprocs (cast hwnd _pointer _uintptr) wv)
       (ShowWindow hwnd SW_SHOW)
 
       (define data-folder (wstr (path->string (new-webview2-data-folder))))
@@ -1017,8 +1022,21 @@
           (loop deadline)))))
 
   (do-init)
-  (when (unbox (win:webview-error-box wv))
-    (raise (unbox (win:webview-error-box wv))))
+  (define init-error (unbox (win:webview-error-box wv)))
+  (when (or init-error (not (unbox (win:webview-ready?-box wv))))
+    ;; Mark closed before teardown so late E_ABORT callbacks are harmless.
+    ;; Failed creation must not invoke the application's normal on-close.
+    (set-box! (win:webview-closed?-box wv) #t)
+    (define hwnd (unbox (win:webview-hwnd-box wv)))
+    (when hwnd
+      (hash-remove! wndprocs (cast hwnd _pointer _uintptr))
+      (with-handlers ([exn:fail? (lambda (e) (log "startup teardown: ~a" (exn-message e)))])
+        (teardown-controller! wv))
+      (DestroyWindow-maybe hwnd)
+      (set-box! (win:webview-hwnd-box wv) #f))
+    (if init-error
+        (raise init-error)
+        (error 'open-webview "WebView2 controller initialization timed out")))
 
   ;; Spawn a thread for the ongoing message pump. Deliveries ride the same
   ;; loop: PostWebMessageAsJson from the thread that services this window.
