@@ -272,8 +272,7 @@
 
     ;; A timeout and process termination can become ready together.
     ;; Recheck the process before treating the timeout as survival.
-    (define exited
-      (or (sync/timeout seconds p) (not (eq? (subprocess-status p) 'running))))
+    (define exited (or (sync/timeout seconds p) (not (eq? (subprocess-status p) 'running))))
     (cond
       [exited
        (finish-process!)
