@@ -24,7 +24,15 @@
     [(unix) 'glaze/private/power-linux]
     [else #f]))
 
+(define current-backend-override (make-parameter #f))
+
 (define (backend name)
+  (define override (current-backend-override))
+  (if override
+      (override name)
+      (load-native-backend name)))
+
+(define (load-native-backend name)
   (with-handlers ([exn:fail? (lambda (_) #f)])
     (and (backend-module) (dynamic-require (backend-module) name))))
 
@@ -68,3 +76,61 @@
                 (lambda ()
                   (when token
                     (keep-awake-release! token)))))
+
+(module+ test
+  (require rackunit)
+
+  (define active 0)
+  (define fail-release? #f)
+  (define (mock-backend name)
+    (case name
+      [(supported?) (lambda () #t)]
+      [(acquire!)
+       (lambda (_kind reason)
+         (and (not (equal? reason "denied"))
+              (begin
+                (set! active (add1 active))
+                (lambda ()
+                  (and (not fail-release?)
+                       (begin (set! active (sub1 active)) #t))))))]
+      [else #f]))
+
+  (parameterize ([current-backend-override mock-backend])
+    (test-case "overlapping tokens own independent assertions"
+      (define a (keep-awake-acquire! "first"))
+      (define b (keep-awake-acquire! "second" #:kind 'display))
+      (check-equal? active 2)
+      (check-true (keep-awake-release! a))
+      (check-equal? active 1)
+      (check-false (keep-awake-release! a))
+      (check-true (keep-awake-release! b))
+      (check-equal? active 0))
+    (test-case "scoped assertion releases on exception"
+      (check-exn exn:fail?
+                 (lambda ()
+                   (call-with-keep-awake "exception"
+                     (lambda ()
+                       (check-equal? active 1)
+                       (error 'test "expected")))))
+      (check-equal? active 0))
+    (test-case "scoped assertion preserves multiple return values"
+      (check-equal? (call-with-values
+                     (lambda () (call-with-keep-awake "values" (lambda () (values 1 2))))
+                     list)
+                    '(1 2))
+      (check-equal? active 0))
+    (test-case "failed acquisition never runs critical work"
+      (define ran? #f)
+      (check-exn exn:fail?
+                 (lambda ()
+                   (call-with-keep-awake "denied" (lambda () (set! ran? #t)))))
+      (check-false ran?)
+      (check-equal? active 0))
+    (test-case "failed release keeps token available for retry"
+      (define token (keep-awake-acquire! "retry"))
+      (set! fail-release? #t)
+      (check-false (keep-awake-release! token))
+      (check-equal? active 1)
+      (set! fail-release? #f)
+      (check-true (keep-awake-release! token))
+      (check-equal? active 0))))
