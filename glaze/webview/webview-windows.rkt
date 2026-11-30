@@ -114,7 +114,8 @@
             (not (zero? (bitwise-and (HIGHCONTRASTW-flags hc) 1)))))))
 
 (define (dwm-set-value! hwnd attribute value)
-  (and hwnd DwmSetWindowAttribute
+  (and hwnd
+       DwmSetWindowAttribute
        (let ([p (malloc _uint32 'atomic)])
          (ptr-set! p _uint32 value)
          (zero? (DwmSetWindowAttribute hwnd attribute p (ctype-sizeof _uint32))))))
