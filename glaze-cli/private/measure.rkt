@@ -270,7 +270,10 @@
     (set! stdout-thread (thread (lambda () (capture-port! child-stdout stdout-result))))
     (set! stderr-thread (thread (lambda () (capture-port! child-stderr stderr-result))))
 
-    (define exited (sync/timeout seconds p))
+    ;; A timeout and process termination can become ready together.
+    ;; Recheck the process before treating the timeout as survival.
+    (define exited
+      (or (sync/timeout seconds p) (not (eq? (subprocess-status p) 'running))))
     (cond
       [exited
        (finish-process!)

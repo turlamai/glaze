@@ -439,8 +439,9 @@ shim cannot silently grow back.
 Runtime changes use `webview-set-appearance!`; `webview-appearance`
 returns the last accepted request, not the effective OS appearance.
 macOS applies NSAppearance to the window and WKWebView. Windows supports
-system and light title-bar requests through DWM; explicit dark is not yet
-supported. Linux retains the system GTK theme because a process-wide
+system and light title-bar requests through DWM, plus explicit dark caption
+colors on Windows 11 where available. Explicit colors are rejected when high
+contrast is active or cannot be queried. Linux retains the system GTK theme because a process-wide
 GTK preference would affect unrelated windows. Neither Windows WebView2
 content synchronization nor Linux per-window overrides are implemented.
 Unsupported explicit startup requests fail; runtime requests return #f.

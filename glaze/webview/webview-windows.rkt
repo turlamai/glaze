@@ -95,17 +95,59 @@
                     (_fun _pointer _uint32 _pointer _uint32 -> _int32)
                     (lambda () #f))))
 (define DWMWA_USE_IMMERSIVE_DARK_MODE 20)
+(define DWMWA_CAPTION_COLOR 35)
+(define DWMWA_TEXT_COLOR 36)
+(define DWMWA_COLOR_DEFAULT #xFFFFFFFF)
+
+;; HIGHCONTRASTW uses native pointer alignment on both Windows architectures.
+(define-cstruct _HIGHCONTRASTW ([size _uint32] [flags _uint32] [scheme _pointer]))
+(define SystemParametersInfoW
+  (get-ffi-obj "SystemParametersInfoW"
+               user32
+               (_fun _uint32 _uint32 _pointer _uint32 -> _int32)
+               (lambda () #f)))
+
+(define (high-contrast-or-unknown?)
+  (or (not SystemParametersInfoW)
+      (let ([hc (make-HIGHCONTRASTW (ctype-sizeof _HIGHCONTRASTW) 0 #f)])
+        (or (zero? (SystemParametersInfoW #x0042 (ctype-sizeof _HIGHCONTRASTW) hc 0))
+            (not (zero? (bitwise-and (HIGHCONTRASTW-flags hc) 1)))))))
+
+(define (dwm-set-value! hwnd attribute value)
+  (and hwnd
+       DwmSetWindowAttribute
+       (let ([p (malloc _uint32 'atomic)])
+         (ptr-set! p _uint32 value)
+         (zero? (DwmSetWindowAttribute hwnd attribute p (ctype-sizeof _uint32))))))
+
+(define (reset-caption-colors! hwnd)
+  (dwm-set-value! hwnd DWMWA_CAPTION_COLOR DWMWA_COLOR_DEFAULT)
+  (dwm-set-value! hwnd DWMWA_TEXT_COLOR DWMWA_COLOR_DEFAULT)
+  (void))
 
 (define (apply-titlebar-theme! hwnd mode)
   (cond
-    [(eq? mode 'dark) #f] ; documented DWM flag does not force dark mode
-    [(and hwnd DwmSetWindowAttribute)
-     (define enabled (malloc _int32 'atomic))
-     (ptr-set! enabled _int32 (if (eq? mode 'light) 0 1))
-     (or
-      (zero? (DwmSetWindowAttribute hwnd DWMWA_USE_IMMERSIVE_DARK_MODE enabled (ctype-sizeof _int32)))
-      (eq? mode 'system))]
-    [else (eq? mode 'system)]))
+    [(eq? mode 'system)
+     (reset-caption-colors! hwnd)
+     (dwm-set-value! hwnd DWMWA_USE_IMMERSIVE_DARK_MODE 1)
+     #t]
+    [(high-contrast-or-unknown?)
+     ;; Explicit colors must never override accessibility contrast settings.
+     (reset-caption-colors! hwnd)
+     (dwm-set-value! hwnd DWMWA_USE_IMMERSIVE_DARK_MODE 0)
+     #f]
+    [(eq? mode 'light)
+     (reset-caption-colors! hwnd)
+     (dwm-set-value! hwnd DWMWA_USE_IMMERSIVE_DARK_MODE 0)]
+    [(eq? mode 'dark)
+     (define caption? (dwm-set-value! hwnd DWMWA_CAPTION_COLOR #x202020))
+     (define text? (and caption? (dwm-set-value! hwnd DWMWA_TEXT_COLOR #xFFFFFF)))
+     (cond
+       [text? #t]
+       [else
+        (reset-caption-colors! hwnd)
+        #f])]
+    [else #f]))
 (define loader
   (or (with-handlers ([exn:fail? (lambda (e) #f)])
         (ffi-lib loader-path))
@@ -748,8 +790,6 @@
                       #:on-close [on-close (lambda () (void))])
   (unless (supported?)
     (error 'open-webview "WebView2 backend unavailable"))
-  (when (eq? appearance 'dark)
-    (error 'open-webview "forcing Windows dark title bar is not supported"))
   (when native-transport
     (unless (native-transport? native-transport)
       (raise-argument-error 'open-webview "native-transport?" native-transport)))
