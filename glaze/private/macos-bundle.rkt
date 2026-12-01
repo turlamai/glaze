@@ -21,7 +21,8 @@
          make-macos-installer
          create-branded-dmg!
          stage-dmg-root
-         dmg-volume-name)
+         dmg-volume-name
+         detach-dmg!)
 
 ;; Assemble a canonical macOS .app bundle from whatever `raco distribute`
 ;; produced. Current versions lay out <dist>/bin/<name> + <dist>/lib/; older
@@ -98,6 +99,17 @@
 (define (dmg-volume-name app-name version)
   (string-append app-name " " version))
 
+;; Finder and indexing services can briefly hold the mounted image busy.
+;; Never convert a still-mounted image, and never force an unmount.
+(define (detach-dmg! hdiutil mount #:run [run-command run] #:sleep [pause sleep])
+  (let loop ([remaining 5])
+    (cond
+      [(run-command hdiutil "detach" mount) #t]
+      [(= remaining 1) #f]
+      [else
+       (pause 1)
+       (loop (sub1 remaining))])))
+
 (define (make-macos-installer out-dir app-name version [dmg-background #f])
   (define dist (path->complete-path out-dir))
   (define bundle (build-path dist (string-append app-name ".app")))
@@ -127,7 +139,7 @@
                      (define-values (rw mount)
                        (make-rw-image! (find-executable-path "hdiutil" #f) staging volume-name))
                      (set! rw-image rw)
-                     (unless (run (find-executable-path "hdiutil" #f) "detach" mount)
+                     (unless (detach-dmg! (find-executable-path "hdiutil" #f) mount)
                        (error 'build-app "hdiutil detach failed"))
                      (when (file-exists? dmg-path)
                        (delete-file dmg-path))
