@@ -174,24 +174,33 @@
     [(glz-enum? d) (reference-type (glz-enum-name d))]
     [else (raise-argument-error 'descriptor-keel-type "type-descriptor?" d)]))
 
+;; Preserve descriptor identity for compound types. The public gtype
+;; constructor keeps its existing two-argument contract.
+(struct gcompound gtype (element) #:transparent)
+
 (define (glist element)
   (require-descriptor! 'glist element)
-  (gtype (list-type (descriptor-keel-type element))
-         (let ([pred (descriptor-predicate element)]) (lambda (v) (and (list? v) (andmap pred v))))))
+  (gcompound (list-type (descriptor-keel-type element))
+             (let ([pred (descriptor-predicate element)])
+               (lambda (v) (and (list? v) (andmap pred v))))
+             element))
 
 (define (goptional element)
   (require-descriptor! 'goptional element)
-  (gtype (optional-type (descriptor-keel-type element))
-         (let ([pred (descriptor-predicate element)]) (lambda (v) (or (eq? v 'null) (pred v))))))
+  (gcompound (optional-type (descriptor-keel-type element))
+             (let ([pred (descriptor-predicate element)])
+               (lambda (v) (or (eq? v 'null) (pred v))))
+             element))
 
 (define (gmap value)
   (require-descriptor! 'gmap value)
-  (gtype (map-type (descriptor-keel-type value))
-         (let ([pred (descriptor-predicate value)])
-           (lambda (v)
-             (and (hash? v)
-                  (for/and ([(k x) (in-hash v)])
-                    (and (string? k) (pred x))))))))
+  (gcompound (map-type (descriptor-keel-type value))
+             (let ([pred (descriptor-predicate value)])
+               (lambda (v)
+                 (and (hash? v)
+                      (for/and ([(k x) (in-hash v)])
+                        (and (string? k) (pred x))))))
+             value))
 
 (define (name-string name)
   (if (symbol? name)
@@ -480,6 +489,7 @@
     [(glz-record? d)
      (cons d (apply append (map (lambda (f) (collect-named-types (cdr f))) (glz-record-fields d))))]
     [(glz-enum? d) (list d)]
+    [(gcompound? d) (collect-named-types (gcompound-element d))]
     [(gtype? d)
      (define k (gtype-keel d))
      (cond
@@ -490,3 +500,21 @@
        ;; collected at its declaration site
        [else '()])]
     [else '()]))
+
+(module+ test
+  (require rackunit)
+  (define Subtask (grecord "Subtask" "done" GBool))
+  (define Task (grecord "Task" "subtasks" (glist Subtask)))
+  (define Snapshot (grecord "Snapshot" "tasks" (glist Task)))
+  (define State (genum "State" "open" "closed"))
+  (define (names descriptor)
+    (map (lambda (d) (if (grecord? d) (grecord-name d) (genum-name d)))
+         (collect-named-types descriptor)))
+  (check-equal? (names Snapshot) '("Snapshot" "Task" "Subtask"))
+  (check-equal? (names (goptional (glist Task))) '("Task" "Subtask"))
+  (check-equal? (names (gmap (goptional State))) '("State"))
+  (check-true (eq? #t (validate-type Snapshot
+                    (hasheq 'tasks (list (hasheq 'subtasks (list (hasheq 'done #t))))))))
+  (check-not-equal? (validate-type Snapshot
+                    (hasheq 'tasks (list (hasheq 'subtasks (list (hasheq 'done "bad")))))) #t)
+  (check-true (gtype? (glist Task))))
