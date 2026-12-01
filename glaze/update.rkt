@@ -45,7 +45,12 @@
          verify-update-artifact!
          make-install-plan
          make-replace-install-plan
-         execute-install-plan!)
+         execute-install-plan!
+         make-managed-updater
+         managed-updater?
+         managed-updater-state
+         managed-updater-check!
+         managed-updater-download!)
 
 (define update-manifest-schema-version 1)
 
@@ -525,6 +530,102 @@
    (lambda ()
      (when (file-exists? partial)
        (delete-file partial)))))
+
+;; Managed state is immutable at the snapshot boundary. A single operation
+;; owns the instance until its terminal state has been published.
+(struct managed-updater (config manifest-url destination lock snapshot candidate)
+  #:mutable)
+
+(define (make-managed-updater config manifest-url destination)
+  (unless (updater-config? config)
+    (raise-argument-error 'make-managed-updater "updater-config?" config))
+  (unless (https-url? manifest-url)
+    (raise-argument-error 'make-managed-updater "HTTPS URL string" manifest-url))
+  (unless (and (procedure? destination) (procedure-arity-includes? destination 1))
+    (raise-argument-error 'make-managed-updater "procedure accepting one argument" destination))
+  (managed-updater config manifest-url destination (make-semaphore 1)
+                   (hasheq 'phase "idle" 'percent 0 'message #f
+                           'availableVersion #f 'downloadedPath #f)
+                   #f))
+
+(define (managed-updater-state u)
+  (call-with-semaphore (managed-updater-lock u)
+    (lambda () (managed-updater-snapshot u))))
+
+(define (managed-publish! u . fields)
+  (set-managed-updater-snapshot!
+   u (let loop ([state (managed-updater-snapshot u)] [fields fields])
+       (if (null? fields) state
+           (loop (hash-set state (car fields) (cadr fields)) (cddr fields))))))
+
+(define (managed-busy? u)
+  (member (hash-ref (managed-updater-snapshot u) 'phase)
+          '("checking" "downloading")))
+
+(define (managed-error! u e)
+  (call-with-semaphore (managed-updater-lock u)
+    (lambda ()
+      (managed-publish! u 'phase "error" 'message (exn-message e))))
+  (raise e))
+
+;; Check and download are synchronous in this first layer: applications may
+;; run them on a worker thread and poll the immutable state. Cancellation and
+;; watchdog ownership will be added above this layer, not inside verification.
+(define (managed-updater-check! u)
+  (call-with-semaphore (managed-updater-lock u)
+    (lambda ()
+      (when (managed-busy? u)
+        (error 'managed-updater-check! "update operation already running"))
+      (set-managed-updater-candidate! u #f)
+      (managed-publish! u 'phase "checking" 'percent 0 'message #f
+                        'availableVersion #f 'downloadedPath #f)))
+  (with-handlers ([exn? (lambda (e) (managed-error! u e))])
+    (define config (managed-updater-config u))
+    (define candidate
+      (select-update config
+        (fetch-update-manifest (managed-updater-manifest-url u)
+                               (updater-config-public-key config)
+                               #:key-id (updater-config-expected-key-id config))))
+    (call-with-semaphore (managed-updater-lock u)
+      (lambda ()
+        (set-managed-updater-candidate! u candidate)
+        (managed-publish! u 'phase (if candidate "available" "up-to-date")
+                          'availableVersion
+                          (and candidate (update-manifest-version
+                                          (update-candidate-manifest candidate))))))
+    candidate))
+
+(define (managed-updater-download! u)
+  (define candidate
+    (call-with-semaphore (managed-updater-lock u)
+      (lambda ()
+        (when (managed-busy? u)
+          (error 'managed-updater-download! "update operation already running"))
+        (define candidate (managed-updater-candidate u))
+        (unless candidate
+          (error 'managed-updater-download! "no authenticated update candidate"))
+        (managed-publish! u 'phase "downloading" 'percent 0
+                          'message #f 'downloadedPath #f)
+        candidate)))
+  (with-handlers ([exn? (lambda (e) (managed-error! u e))])
+    (define destination ((managed-updater-destination u) candidate))
+    (define total (update-artifact-size (update-candidate-artifact candidate)))
+    (define downloaded
+      (download-update (managed-updater-config u) candidate destination
+        #:progress
+        (lambda (n)
+          (call-with-semaphore (managed-updater-lock u)
+            (lambda ()
+              ;; Reserve 100 percent for a verified, published artifact.
+              (managed-publish! u 'percent
+                                (if (zero? total) 0 (min 99 (quotient (* n 100) total)))))))))
+    (call-with-semaphore (managed-updater-lock u)
+      (lambda ()
+        (managed-publish! u 'phase "downloaded" 'percent 100
+                          'downloadedPath (path->string (if (path? downloaded)
+                                                           downloaded
+                                                           (string->path downloaded))))))
+    downloaded))
 
 (define (make-install-plan candidate
                            downloaded-path
