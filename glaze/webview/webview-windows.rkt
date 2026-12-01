@@ -313,6 +313,15 @@
 ;; Propget strings are COM-owned: the caller frees them with
 ;; CoTaskMemFree, so they must come from CoTaskMemAlloc (ole32, bound above).
 (define CoTaskMemAlloc (get-ffi-obj "CoTaskMemAlloc" ole32 (_fun _size -> _pointer)))
+(define CoTaskMemFree (get-ffi-obj "CoTaskMemFree" ole32 (_fun _pointer -> _void)))
+
+;; Only for caller-owned strings returned through COM out parameters.
+;; Incoming callback arguments remain borrowed and must not be freed.
+(define (take-com-wstr p)
+  (and p
+       (dynamic-wind void
+                     (lambda () (wstr->string p))
+                     (lambda () (CoTaskMemFree p)))))
 (define (com-wstr s)
   ;; CoTaskMemAlloc'd null-terminated UTF-16 copy of s.
   (define-values (out _in _status) (bytes-convert conv (string->bytes/utf-8 s)))
@@ -657,7 +666,7 @@
                    _fpointer
                    (_fun _pointer (p : (_ptr o _pointer)) -> (r : _int32) -> (values r p))))
            (define-values (hr p) (fn cwv))
-           (and (= hr S_OK) (wstr->string p))))))
+           (and (= hr S_OK) (take-com-wstr p))))))
 
 ;; ---- native transport (docs/architecture.md) ----
 ;; vtable indices verified against the official WebView2.h (Microsoft.Web.
@@ -753,7 +762,7 @@
   (define-values (hr p) (fn args))
   (trace "message: hr=0x~x" (bitwise-and hr #xffffffff))
   (when (= hr S_OK)
-    (define text (wstr->string p))
+    (define text (take-com-wstr p))
     (when (string? text)
       (trace "message: envelope received")
       ;; WebView2 invokes this on a COM/FFI callback stack. Enqueuing via
