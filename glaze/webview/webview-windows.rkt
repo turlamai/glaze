@@ -840,11 +840,10 @@
          [(not (= errcode 0))
           (begin
             (log "controller callback error 0x~x" (bitwise-and errcode #xffffffff))
-            (set-box!
-             (win:webview-error-box wv)
-             (exn:fail (format "open-webview: CreateController failed: 0x~x"
-                               (bitwise-and errcode #xffffffff))
-                       (current-continuation-marks))))]
+            (set-box! (win:webview-error-box wv)
+                      (exn:fail (format "open-webview: CreateController failed: 0x~x"
+                                        (bitwise-and errcode #xffffffff))
+                                (current-continuation-marks))))]
          [else
           (let ()
             ;; AddRef keeps them valid beyond the callback (same STA thread).
@@ -855,11 +854,10 @@
             (if (not (= hr S_OK))
                 (begin
                   (log "get_CoreWebView2 failed 0x~x" (bitwise-and hr #xffffffff))
-                  (set-box!
-                   (win:webview-error-box wv)
-                   (exn:fail (format "open-webview: get_CoreWebView2 failed: 0x~x"
-                                       (bitwise-and hr #xffffffff))
-                               (current-continuation-marks))))
+                  (set-box! (win:webview-error-box wv)
+                            (exn:fail (format "open-webview: get_CoreWebView2 failed: 0x~x"
+                                              (bitwise-and hr #xffffffff))
+                                      (current-continuation-marks))))
                 (let ()
                   (addref cwv)
                   (set-win:webview-cwv-box! wv cwv)
