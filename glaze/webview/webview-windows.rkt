@@ -129,7 +129,9 @@
   (cond
     [(eq? mode 'system)
      (reset-caption-colors! hwnd)
-     (dwm-set-value! hwnd DWMWA_USE_IMMERSIVE_DARK_MODE 1)
+     ;; System mode must also defer to accessibility contrast settings.
+     ;; Keep the default request usable when the contrast probe is absent.
+     (dwm-set-value! hwnd DWMWA_USE_IMMERSIVE_DARK_MODE (if (high-contrast-or-unknown?) 0 1))
      #t]
     [(high-contrast-or-unknown?)
      ;; Explicit colors must never override accessibility contrast settings.
