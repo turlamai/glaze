@@ -217,9 +217,20 @@
        (let loop ([i 0]
                   [chars '()])
          (define u (ptr-ref p _uint16 i))
-         (if (zero? u)
-             (list->string (reverse chars))
-             (loop (add1 i) (cons (integer->char u) chars))))))
+         (cond
+           [(zero? u) (list->string (reverse chars))]
+           [(<= #xD800 u #xDBFF)
+            (define low (ptr-ref p _uint16 (add1 i)))
+            (if (<= #xDC00 low #xDFFF)
+                (loop (+ i 2)
+                      (cons (integer->char (+ #x10000
+                                              (* (- u #xD800) #x400)
+                                              (- low #xDC00)))
+                            chars))
+                (loop (add1 i) (cons #\uFFFD chars)))]
+           [(<= #xDC00 u #xDFFF)
+            (loop (add1 i) (cons #\uFFFD chars))]
+           [else (loop (add1 i) (cons (integer->char u) chars))]))))
 
 (define (ptr->bytes p n)
   (define bs (make-bytes n))
