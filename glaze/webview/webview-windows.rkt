@@ -805,24 +805,18 @@
 
 (struct native-wiring (transport env) #:transparent)
 
-;; JavaScript snippets awaiting PostWebMessageAsJson on the window's pump
-;; thread: (cons cwv-box js-string). The box indirection is safe against a
-;; late delivery after close (the box just still holds the old interface).
+;; Queue only message data, not borrowed COM pointers. Resolve the
+;; interface on the pump thread and discard deliveries after close.
 (define (drain-deliveries! wv)
   (define queue (win:webview-deliver-queue wv))
   (let loop ()
-    (define v (and queue (async-channel-try-get queue)))
-    (when v
-      ;; The queue entry carries the ICoreWebView2 pointer directly (the
-      ;; struct's cwv-box field holds the interface, not a box). WebView2's
-      ;; PostWebMessageAsJson wants the BARE JSON carrier, not the JS
-      ;; snippet; the page's message-event bridge turns it into
-      ;; __glz1Deliver.
-      (define cwv (car v))
-      (when cwv
+    (define js (and queue (async-channel-try-get queue)))
+    (when js
+      (define cwv (win:webview-cwv-box wv))
+      (when (and cwv (not (unbox (win:webview-closed?-box wv))))
         (with-handlers ([exn:fail? (lambda (e) (log "deliver: EXN ~a" (exn-message e)))])
           (define post (cast (vtfn cwv 32) _fpointer (_fun _pointer _pointer -> _int32)))
-          (define hr (post cwv (wstr (native-delivery-json (cdr v)))))
+          (define hr (post cwv (wstr (native-delivery-json js))))
           (trace "deliver: post hr=0x~x" (bitwise-and hr #xffffffff))))
       (loop))))
 
@@ -963,9 +957,9 @@
                     (add-wmr cwv wmr-handler)
                     (native-transport-set-deliver! native-transport
                                                    (lambda (js)
-                                                     (async-channel-put (win:webview-deliver-queue wv)
-                                                                        (cons (win:webview-cwv-box wv)
-                                                                              js)))))
+                                                     (unless (unbox (win:webview-closed?-box wv))
+                                                       (async-channel-put (win:webview-deliver-queue wv)
+                                                                          js)))))
                   (define nav (cast (vtfn cwv 5) _fpointer (_fun _pointer _pointer -> _int32)))
                   (define nav-hr (nav cwv url-ptr))
                   (trace "Navigate hr=0x~x" (bitwise-and nav-hr #xffffffff))
@@ -1116,8 +1110,9 @@
         (DispatchMessageW msg))
       ;; The same discipline as WKWebView: never invoke the blocking
       ;; transport inbox from a COM callback stack.
-      (when native-transport
-        (for ([raw (in-list (native-transport-take-deferred! native-transport))])
+      (when (and native-transport (not (unbox (win:webview-closed?-box wv))))
+        (for ([raw (in-list (native-transport-take-deferred! native-transport))]
+              #:break (unbox (win:webview-closed?-box wv)))
           (native-transport-message! native-transport raw)))
       (drain-deliveries! wv)
       (sleep 0.01)
