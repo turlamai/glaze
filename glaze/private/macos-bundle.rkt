@@ -133,6 +133,7 @@
     [(find-tool "hdiutil")
      (define staging (make-temporary-file "glaze-dmg-~a" 'directory))
      (define rw-image #f)
+     (define detached? #f)
      (dynamic-wind void
                    (lambda ()
                      (stage-dmg-root bundle staging app-name)
@@ -140,7 +141,8 @@
                        (make-rw-image! (find-executable-path "hdiutil" #f) staging volume-name))
                      (set! rw-image rw)
                      (unless (detach-dmg! (find-executable-path "hdiutil" #f) mount)
-                       (error 'build-app "hdiutil detach failed"))
+                       (error 'build-app "hdiutil detach failed; image retained at ~a" rw))
+                     (set! detached? #t)
                      (when (file-exists? dmg-path)
                        (delete-file dmg-path))
                      (and (run (find-executable-path "hdiutil" #f)
@@ -153,7 +155,7 @@
                                (path->string dmg-path))
                           dmg-path))
                    (lambda ()
-                     (when rw-image
+                     (when (and rw-image detached?)
                        (with-handlers ([exn:fail? void])
                          (delete-file rw-image)))
                      (when (directory-exists? staging)
@@ -226,6 +228,7 @@
 (define (create-branded-dmg! hdiutil background bundle dmg-path app-name volume-name)
   (define staging (make-temporary-file "glaze-dmg-~a" 'directory))
   (define rw-image #f)
+  (define detached? #f)
   (define script-path (build-path staging "dmg-style.applescript"))
   (dynamic-wind (lambda () #f)
                 (lambda ()
@@ -234,21 +237,26 @@
                   (copy-file background (build-path staging ".background" "background.png"))
                   (define-values (rw mount-path) (make-rw-image! hdiutil staging volume-name))
                   (set! rw-image rw)
-                  (define disk-name (last (string-split mount-path "/")))
-                  (call-with-output-file script-path
-                                         #:exists 'truncate/replace
-                                         (lambda (out)
-                                           (display (dmg-style-applescript disk-name app-name) out)))
                   (with-handlers ([exn:fail? (lambda (e)
                                                (with-handlers ([exn:fail? void])
-                                                 (detach-dmg! hdiutil mount-path))
+                                                 (set! detached? (detach-dmg! hdiutil mount-path)))
+                                               (unless detached?
+                                                 (fprintf (current-error-port)
+                                                          "DMG cleanup incomplete; image retained at ~a\n"
+                                                          rw-image))
                                                (raise e))])
+                    (define disk-name (last (string-split mount-path "/")))
+                    (call-with-output-file script-path
+                                           #:exists 'truncate/replace
+                                           (lambda (out)
+                                             (display (dmg-style-applescript disk-name app-name) out)))
                     (unless (run (find-executable-path "osascript" #f) (path->string script-path))
                       (error 'build-app "DMG layout script failed; see output above"))
                     (when (find-executable-path "sync" #f)
                       (run (find-executable-path "sync" #f))))
                   (unless (detach-dmg! hdiutil mount-path)
-                    (error 'build-app "hdiutil detach failed"))
+                    (error 'build-app "hdiutil detach failed; image retained at ~a" rw-image))
+                  (set! detached? #t)
                   (when (file-exists? dmg-path)
                     (delete-file dmg-path))
                   (unless (run hdiutil
@@ -262,7 +270,7 @@
                     (error 'build-app "hdiutil convert failed"))
                   dmg-path)
                 (lambda ()
-                  (when rw-image
+                  (when (and rw-image detached?)
                     (with-handlers ([exn:fail? void])
                       (delete-file rw-image)))
                   (when (directory-exists? staging)
