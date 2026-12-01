@@ -332,6 +332,11 @@
    "    .then(function (v) { rec('typed-ok', v && v.word === 'ok'); });"
    "});"
    "chain = chain.then(function () {"
+   "  var word = '中文 café ' + String.fromCodePoint(0x1F680, 0x2000B);"
+   "  return glaze.invoke('api/typed-echo', { word: word })"
+   "    .then(function (v) { rec('unicode', v && v.word === word); });"
+   "});"
+   "chain = chain.then(function () {"
    "  return glaze.invoke('api/typed-echo', { word: 123 })"
    "    .then(function () { rec('typed-bad', false, 'resolved'); },"
    "          function (e) { rec('typed-bad', e && e.code === 'invalid-args', e && e.code); });"
@@ -457,7 +462,7 @@
                (and (webview? ntw) (webview-last-error)))))
 (check! "hello: GLZ1 hello reports the command surface" (and conf-done? #t))
 (define results (unbox conf-results))
-(for ([step (in-list '(hello ping typed-ok typed-bad burst stream cancel events))])
+(for ([step (in-list '(hello ping typed-ok unicode typed-bad burst stream cancel events))])
   (define r (and (hash? results) (hash-ref results step #f)))
   (check! (format "~a: page reports pass" step) (and (hash? r) (equal? (hash-ref r 'ok #f) #t)))
   (define detail (and (hash? r) (hash-ref r 'detail #f)))
