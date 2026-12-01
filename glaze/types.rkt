@@ -188,8 +188,7 @@
 (define (goptional element)
   (require-descriptor! 'goptional element)
   (gcompound (optional-type (descriptor-keel-type element))
-             (let ([pred (descriptor-predicate element)])
-               (lambda (v) (or (eq? v 'null) (pred v))))
+             (let ([pred (descriptor-predicate element)]) (lambda (v) (or (eq? v 'null) (pred v))))
              element))
 
 (define (gmap value)
@@ -508,13 +507,18 @@
   (define Snapshot (grecord "Snapshot" "tasks" (glist Task)))
   (define State (genum "State" "open" "closed"))
   (define (names descriptor)
-    (map (lambda (d) (if (grecord? d) (grecord-name d) (genum-name d)))
+    (map (lambda (d)
+           (if (grecord? d)
+               (grecord-name d)
+               (genum-name d)))
          (collect-named-types descriptor)))
   (check-equal? (names Snapshot) '("Snapshot" "Task" "Subtask"))
   (check-equal? (names (goptional (glist Task))) '("Task" "Subtask"))
   (check-equal? (names (gmap (goptional State))) '("State"))
-  (check-true (eq? #t (validate-type Snapshot
-                    (hasheq 'tasks (list (hasheq 'subtasks (list (hasheq 'done #t))))))))
-  (check-not-equal? (validate-type Snapshot
-                    (hasheq 'tasks (list (hasheq 'subtasks (list (hasheq 'done "bad")))))) #t)
+  (check-true
+   (eq? #t
+        (validate-type Snapshot (hasheq 'tasks (list (hasheq 'subtasks (list (hasheq 'done #t))))))))
+  (check-not-equal?
+   (validate-type Snapshot (hasheq 'tasks (list (hasheq 'subtasks (list (hasheq 'done "bad"))))))
+   #t)
   (check-true (gtype? (glist Task))))
