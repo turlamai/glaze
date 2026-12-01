@@ -208,6 +208,37 @@
         (string-suffix? (path->string p) ".partial")))
      (check-equal? (file-size downloaded) (file-size archive))
 
+     ;; Managed state publishes a verified destination only after the hook.
+     (define hook-count 0)
+     (define managed
+       (make-managed-updater config
+                             (format "https://localhost:~a/manifest.json" port)
+                             (lambda (_) (build-path work "managed.tar.gz"))
+                             #:after-download
+                             (lambda (path selected)
+                               (check-true (update-candidate? selected))
+                               (check-equal? (sha256-file path) (update-artifact-sha256 artifact))
+                               (set! hook-count (add1 hook-count))
+                               path)))
+     (check-equal? (hash-ref (managed-updater-state managed) 'phase) "idle")
+     (check-exn #rx"no authenticated update candidate"
+                (lambda () (managed-updater-download! managed)))
+     (check-true (update-candidate? (managed-updater-check! managed)))
+     (check-equal? (hash-ref (managed-updater-state managed) 'phase) "available")
+     (check-equal? (managed-updater-download! managed) (build-path work "managed.tar.gz"))
+     (check-equal? hook-count 1)
+     (check-equal? (hash-ref (managed-updater-state managed) 'phase) "downloaded")
+     (check-equal? (hash-ref (managed-updater-state managed) 'percent) 100)
+     (define wrong-key-config (struct-copy updater-config config [expected-key-id "wrong-key"]))
+     (define wrong-key-updater
+       (make-managed-updater wrong-key-config
+                             (format "https://localhost:~a/manifest.json" port)
+                             (lambda (_) (error 'test "destination must not be called"))))
+     (check-exn #rx"unexpected key" (lambda () (managed-updater-check! wrong-key-updater)))
+     (check-equal? (hash-ref (managed-updater-state wrong-key-updater) 'phase) "error")
+     (check-exn #rx"no authenticated update candidate"
+                (lambda () (managed-updater-download! wrong-key-updater)))
+
      ;; Corrupting the served bytes must fail the digest check.
      (define bytes (file->bytes archive))
      (bytes-set! bytes 10 (bitwise-xor 255 (bytes-ref bytes 10)))
