@@ -50,7 +50,10 @@
          managed-updater?
          managed-updater-state
          managed-updater-check!
-         managed-updater-download!)
+         managed-updater-download!
+         managed-updater-start-download!
+         managed-updater-wait
+         managed-updater-cancel!)
 
 (define update-manifest-schema-version 1)
 
@@ -533,7 +536,7 @@
 
 ;; Managed state is immutable at the snapshot boundary. A single operation
 ;; owns the instance until its terminal state has been published.
-(struct managed-updater (config manifest-url destination after-download lock snapshot candidate)
+(struct managed-updater (config manifest-url destination after-download lock snapshot candidate worker)
   #:mutable)
 
 (define (make-managed-updater config manifest-url destination
@@ -549,7 +552,7 @@
   (managed-updater config manifest-url destination after-download (make-semaphore 1)
                    (hasheq 'phase "idle" 'percent 0 'message #f
                            'availableVersion #f 'downloadedPath #f)
-                   #f))
+                   #f #f))
 
 (define (managed-updater-state u)
   (call-with-semaphore (managed-updater-lock u)
@@ -563,7 +566,7 @@
 
 (define (managed-busy? u)
   (member (hash-ref (managed-updater-snapshot u) 'phase)
-          '("checking" "downloading")))
+          '("checking" "downloading" "installing")))
 
 (define (managed-error! u e)
   (call-with-semaphore (managed-updater-lock u)
@@ -598,19 +601,25 @@
                                           (update-candidate-manifest candidate))))))
     candidate))
 
-(define (managed-updater-download! u)
-  (define candidate
-    (call-with-semaphore (managed-updater-lock u)
-      (lambda ()
-        (when (managed-busy? u)
-          (error 'managed-updater-download! "update operation already running"))
-        (define candidate (managed-updater-candidate u))
-        (unless candidate
-          (error 'managed-updater-download! "no authenticated update candidate"))
-        (managed-publish! u 'phase "downloading" 'percent 0
-                          'message #f 'downloadedPath #f)
-        candidate)))
-  (with-handlers ([exn? (lambda (e) (managed-error! u e))])
+;; Reserve an operation under the lock before starting a worker, so a
+;; second caller cannot race the worker's first instruction.
+(define (managed-reserve-download! u who)
+  (when (managed-busy? u)
+    (error who "update operation already running"))
+  (define candidate (managed-updater-candidate u))
+  (unless candidate (error who "no authenticated update candidate"))
+  (managed-publish! u 'phase "downloading" 'percent 0
+                    'message #f 'downloadedPath #f)
+  candidate)
+
+(define (managed-run-download! u candidate)
+  (with-handlers ([exn:break?
+                   (lambda (e)
+                     (call-with-semaphore (managed-updater-lock u)
+                       (lambda ()
+                         (managed-publish! u 'phase "cancelled" 'message #f)))
+                     #f)]
+                  [exn? (lambda (e) (managed-error! u e))])
     (define destination ((managed-updater-destination u) candidate))
     (define total (update-artifact-size (update-candidate-artifact candidate)))
     (define downloaded
@@ -619,20 +628,67 @@
         (lambda (n)
           (call-with-semaphore (managed-updater-lock u)
             (lambda ()
-              ;; Reserve 100 percent for a verified, published artifact.
               (managed-publish! u 'percent
                                 (if (zero? total) 0 (min 99 (quotient (* n 100) total)))))))))
-    ;; The installation adapter sees only a fully verified artifact.
-    (define final-path ((managed-updater-after-download u) downloaded candidate))
-    (unless (path-string? final-path)
-      (error 'managed-updater-download! "after-download must return a path"))
+    ;; Do not interrupt an installation adapter after it begins committing
+    ;; changes. Cancellation is supported only during download/verification.
+    (parameterize-break #f
+      (call-with-semaphore (managed-updater-lock u)
+        (lambda () (managed-publish! u 'phase "installing")))
+      (define final-path ((managed-updater-after-download u) downloaded candidate))
+      (unless (path-string? final-path)
+        (error 'managed-updater-download! "after-download must return a path"))
+      (call-with-semaphore (managed-updater-lock u)
+        (lambda ()
+          (managed-publish! u 'phase "downloaded" 'percent 100
+                            'downloadedPath (path->string (if (path? final-path)
+                                                             final-path
+                                                             (string->path final-path))))))
+      final-path)))
+
+(define (managed-updater-download! u)
+  (define candidate
     (call-with-semaphore (managed-updater-lock u)
       (lambda ()
-        (managed-publish! u 'phase "downloaded" 'percent 100
-                          'downloadedPath (path->string (if (path? final-path)
-                                                           final-path
-                                                           (string->path final-path))))))
-    final-path))
+        (define c (managed-reserve-download! u 'managed-updater-download!))
+        (set-managed-updater-worker! u #f)
+        c)))
+  (managed-run-download! u candidate))
+
+(define (managed-updater-start-download! u)
+  (call-with-semaphore (managed-updater-lock u)
+    (lambda ()
+      (define candidate (managed-reserve-download! u 'managed-updater-start-download!))
+      ;; The worker waits for the lock once before entering its work. Its
+      ;; exception handlers are installed before the caller can cancel it.
+      (define worker
+        (thread
+         (lambda ()
+           (with-handlers ([exn:break?
+                            (lambda (_)
+                              (call-with-semaphore (managed-updater-lock u)
+                                (lambda () (managed-publish! u 'phase "cancelled"))))]
+                           [exn:fail? void])
+             (call-with-semaphore (managed-updater-lock u) void)
+             (managed-run-download! u candidate)))))
+      (set-managed-updater-worker! u worker)
+      worker)))
+
+(define (managed-updater-wait u [timeout #f])
+  (define worker
+    (call-with-semaphore (managed-updater-lock u)
+      (lambda () (managed-updater-worker u))))
+  (if worker
+      (and (if timeout (sync/timeout timeout worker) (sync worker)) #t)
+      #t))
+
+(define (managed-updater-cancel! u)
+  (call-with-semaphore (managed-updater-lock u)
+    (lambda ()
+      (define worker (managed-updater-worker u))
+      (and worker
+           (equal? (hash-ref (managed-updater-snapshot u) 'phase) "downloading")
+           (begin (break-thread worker) #t)))))
 
 (define (make-install-plan candidate
                            downloaded-path
