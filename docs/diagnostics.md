@@ -113,3 +113,28 @@ matching libsoup interfaces. It does not launch the application or infer
 its policy from source code: `configured` is "unknown" and `enforcement`
 is "not-verified". Verify enforced and report-only behavior in a real
 window before relying on CSP to protect third-party content.
+
+### Application-level CSP acceptance
+
+Treat the doctor result as a prerequisite, not a security attestation.
+For each shipped transport and supported native runtime:
+
+1. Serve a test page with a same-origin external script and an inline script
+   that independently mark their execution in the page title or DOM.
+2. Configure `#:content-security-policy "script-src 'self'; object-src 'none'; base-uri 'none'"`.
+   Verify that the external marker appears and the inline marker does not.
+3. Repeat with only `#:content-security-policy-report-only` configured.
+   Both markers must appear. Do not interpret this as enforcement.
+4. Repeat the enforcement test for child windows that use separate capability
+   scopes, including any explicit replacement transport.
+5. In a third-party content scenario, verify that the untrusted document
+   cannot call privileged application routes or obtain bridge credentials.
+   A blocked inline script alone does not establish this isolation.
+
+Record the application commit, transport, OS, WebView runtime version,
+policy, and observed markers. Repeat on packaged builds. The framework's
+native E2E suite exercises steps 1–3; downstream applications must establish
+their own policy and isolation evidence.
+
+Do not execute an arbitrary application merely to infer its security policy
+during a routine doctor invocation. Its startup may have side effects.
