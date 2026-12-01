@@ -925,10 +925,17 @@
                   (define nav (cast (vtfn cwv 5) _fpointer (_fun _pointer _pointer -> _int32)))
                   (define nav-hr (nav cwv url-ptr))
                   (trace "Navigate hr=0x~x" (bitwise-and nav-hr #xffffffff))
-                  (when devtools?
-                    (define od (cast (vtfn cwv 51) _fpointer (_fun _pointer -> _int32)))
-                    (od cwv))
-                  (set-box! (win:webview-ready?-box wv) #t))))]))))
+                  (cond
+                    [(negative? nav-hr)
+                     (set-box! (win:webview-error-box wv)
+                               (exn:fail (format "open-webview: Navigate failed: 0x~x"
+                                                 (bitwise-and nav-hr #xffffffff))
+                                         (current-continuation-marks)))]
+                    [else
+                     (when devtools?
+                       (define od (cast (vtfn cwv 51) _fpointer (_fun _pointer -> _int32)))
+                       (od cwv))
+                     (set-box! (win:webview-ready?-box wv) #t)]))))]))))
 
   ;; env handler: immediately CreateController. The environment is AddRef'd
   ;; and shared with the controller callback (CreateWebResourceResponse
