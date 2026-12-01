@@ -533,17 +533,20 @@
 
 ;; Managed state is immutable at the snapshot boundary. A single operation
 ;; owns the instance until its terminal state has been published.
-(struct managed-updater (config manifest-url destination lock snapshot candidate)
+(struct managed-updater (config manifest-url destination after-download lock snapshot candidate)
   #:mutable)
 
-(define (make-managed-updater config manifest-url destination)
+(define (make-managed-updater config manifest-url destination
+                              #:after-download [after-download (lambda (path candidate) path)])
   (unless (updater-config? config)
     (raise-argument-error 'make-managed-updater "updater-config?" config))
   (unless (https-url? manifest-url)
     (raise-argument-error 'make-managed-updater "HTTPS URL string" manifest-url))
   (unless (and (procedure? destination) (procedure-arity-includes? destination 1))
     (raise-argument-error 'make-managed-updater "procedure accepting one argument" destination))
-  (managed-updater config manifest-url destination (make-semaphore 1)
+  (unless (and (procedure? after-download) (procedure-arity-includes? after-download 2))
+    (raise-argument-error 'make-managed-updater "procedure accepting two arguments" after-download))
+  (managed-updater config manifest-url destination after-download (make-semaphore 1)
                    (hasheq 'phase "idle" 'percent 0 'message #f
                            'availableVersion #f 'downloadedPath #f)
                    #f))
@@ -619,13 +622,17 @@
               ;; Reserve 100 percent for a verified, published artifact.
               (managed-publish! u 'percent
                                 (if (zero? total) 0 (min 99 (quotient (* n 100) total)))))))))
+    ;; The installation adapter sees only a fully verified artifact.
+    (define final-path ((managed-updater-after-download u) downloaded candidate))
+    (unless (path-string? final-path)
+      (error 'managed-updater-download! "after-download must return a path"))
     (call-with-semaphore (managed-updater-lock u)
       (lambda ()
         (managed-publish! u 'phase "downloaded" 'percent 100
-                          'downloadedPath (path->string (if (path? downloaded)
-                                                           downloaded
-                                                           (string->path downloaded))))))
-    downloaded))
+                          'downloadedPath (path->string (if (path? final-path)
+                                                           final-path
+                                                           (string->path final-path))))))
+    final-path))
 
 (define (make-install-plan candidate
                            downloaded-path
