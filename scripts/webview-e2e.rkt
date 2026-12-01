@@ -119,6 +119,19 @@
           (second doc))))
    #:exists 'replace))
 
+;; Observe the actual page media query, not just the backend request registry.
+(call-with-output-file
+ (build-path dir "theme.html")
+ (lambda (o)
+   (display
+    (string-append
+     "<!doctype html><html><head><title>theme loading</title></head><body>"
+     "<script>const m=matchMedia('(prefers-color-scheme: dark)');"
+     "function report(){document.title=m.matches?'theme dark':'theme light';}"
+     "m.addEventListener('change',report);report();</script></body></html>")
+    o))
+ #:exists 'replace)
+
 (define capture-bus (make-event-bus))
 (define-values (port stop) (start-server #:port 18970 #:public-dir dir #:events capture-bus))
 (printf "[e2e] server up on ~a, backend-supported?=~a\n" port (webview-supported?))
@@ -160,7 +173,11 @@
     (define accepted? (webview-set-appearance! wv mode))
     (log (format "appearance: Windows ~a accepted=~s" mode accepted?))
     (check! (format "appearance: Windows ~a request state" mode)
-            (eq? (webview-appearance wv) (if accepted? mode before))))
+            (eq? (webview-appearance wv) (if accepted? mode before)))
+    (when (and accepted? (eq? mode 'dark))
+      ;; DWMWA_CAPTION_COLOR and DWMWA_TEXT_COLOR are documented setters,
+      ;; not getters. Native visual acceptance remains a separate gate.
+      (log "appearance: dark caption setter accepted; visual result not verified")))
   (check! "appearance: Windows system restoration" (eq? (webview-appearance wv) 'system)))
 (when (eq? (system-type 'os) 'unix)
   (check! "appearance: unsupported GTK override rejected" (not (webview-set-appearance! wv 'dark)))
@@ -231,6 +248,25 @@
 (unless title2-ok?
   (log (format "nav timeout: title=~s url=~s" (webview-title wv) (webview-url wv))))
 (check! "navigate: page 2 title commits" title2-ok?)
+
+;; All platforms must expose a page-level scheme. macOS explicitly supports
+;; per-window appearance, so require its media query to follow live changes.
+;; Other backends currently promise only the native request contract.
+(webview-navigate wv (format "http://127.0.0.1:~a/theme.html" port))
+(define (page-scheme-ready?)
+  (and (member (webview-title wv) '("theme dark" "theme light")) #t))
+(check! "appearance: page media query observable" (wait-until page-scheme-ready?))
+(define original-page-theme (webview-title wv))
+(log (format "appearance: system page media query ~s" original-page-theme))
+(when (eq? (system-type 'os) 'macosx)
+  (for ([mode (in-list '(dark light))])
+    (check! (format "appearance: page override ~a accepted" mode)
+            (webview-set-appearance! wv mode))
+    (check! (format "appearance: page media query follows ~a" mode)
+            (wait-until (lambda () (equal? (webview-title wv) (format "theme ~a" mode))) 10)))
+  (check! "appearance: restore page system request" (webview-set-appearance! wv 'system))
+  (check! "appearance: page media query restores system"
+          (wait-until (lambda () (equal? (webview-title wv) original-page-theme)) 10)))
 
 ;; Navigation/serving policy: the loopback HTTP adapter refuses foreign
 ;; Host headers and serves loopback ones. Probed with raw TCP so the
