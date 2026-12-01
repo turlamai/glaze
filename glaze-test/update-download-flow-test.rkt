@@ -192,7 +192,20 @@
      (check-true (update-candidate? candidate) "the HTTPS manifest selects N+1")
 
      (define downloaded (build-path work "downloaded.tar.gz"))
-     (check-equal? (download-update config candidate downloaded) downloaded)
+     (define progress-counts '())
+     (check-equal? (download-update config candidate downloaded
+                                    #:progress (lambda (n)
+                                                 (set! progress-counts (cons n progress-counts))))
+                   downloaded)
+     (check-equal? (car progress-counts) (file-size archive))
+     (check-exn #rx"stop download"
+                (lambda ()
+                  (download-update config candidate (build-path work "interrupted.tar.gz")
+                                   #:progress (lambda (_) (error 'test "stop download")))))
+     (check-false (file-exists? (build-path work "interrupted.tar.gz")))
+     (check-false
+      (for/or ([p (in-list (directory-list work))])
+        (string-suffix? (path->string p) ".partial")))
      (check-equal? (file-size downloaded) (file-size archive))
 
      ;; Corrupting the served bytes must fail the digest check.
