@@ -875,7 +875,7 @@
             (define close-ctrl (cast (vtfn controller 24) _fpointer (_fun _pointer -> _int32)))
             (close-ctrl controller))
           (log "late controller callback ignored during teardown")]
-         [(not (= errcode 0))
+         [(or (not (= errcode S_OK)) (not controller))
           (begin
             (log "controller callback error 0x~x" (bitwise-and errcode #xffffffff))
             (set-box! (win:webview-error-box wv)
@@ -889,7 +889,7 @@
             (addref controller)
             (set-win:webview-controller-box! wv controller)
             (define-values (hr cwv) (call-with-out controller 25)) ; get_CoreWebView2
-            (if (not (= hr S_OK))
+            (if (or (not (= hr S_OK)) (not cwv))
                 (begin
                   (log "get_CoreWebView2 failed 0x~x" (bitwise-and hr #xffffffff))
                   (set-box! (win:webview-error-box wv)
@@ -987,7 +987,7 @@
          [(unbox (win:webview-closed?-box wv))
           ;; Never create a controller using the destroyed parent HWND.
           (log "late environment callback ignored during teardown")]
-         [(not (= errcode S_OK))
+         [(or (not (= errcode S_OK)) (not env))
           (log "environment callback error 0x~x" (bitwise-and errcode #xffffffff))
           (set-box! (win:webview-error-box wv)
                     (exn:fail (format "open-webview: CreateEnvironment failed: 0x~x"
