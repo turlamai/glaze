@@ -683,9 +683,19 @@
 ;; (GLZ1 responses, event batches) are queued and posted from the window's
 ;; own pump thread via PostWebMessageAsJson.
 
+;; COM interface out parameters carry a caller-owned reference.
+(define (release-com! obj)
+  (when obj
+    (define release (cast (vtfn obj 2) _fpointer (_fun _pointer -> _uint32)))
+    (release obj))
+  (void))
+
 (define (win-scheme-url args)
   (define-values (hr req) (call-with-out args 3)) ; get_Request
-  (and (= hr S_OK) req ((cwv-getter 3) req))) ; get_Uri
+  (and (= hr S_OK) req
+       (dynamic-wind void
+                     (lambda () ((cwv-getter 3) req)) ; get_Uri
+                     (lambda () (release-com! req)))))
 
 (define (win-scheme-serve! wiring args)
   (trace "scheme: enter")
@@ -694,7 +704,6 @@
   (trace "scheme: wiring ok, env=~s" (and env #t))
   (define (respond! mime data)
     (trace "scheme: respond mime=~a len=~a" (bytes->string/latin-1 mime) (bytes-length data))
-    (define stream (and SHCreateMemStream (SHCreateMemStream data (bytes-length data))))
     (define make-resp
       (cast (vtfn env 4)
             _fpointer
@@ -716,11 +725,24 @@
                    "\r\nX-Content-Type-Options: nosniff"
                    (for/list ([entry (in-list (native-transport-csp-headers transport))])
                      (string-append "\r\n" (car entry) ": " (cdr entry))))))
-    (define-values (hr resp) (make-resp env stream 200 (wstr "OK") headers))
-    (unless (= hr S_OK)
-      (error 'win-scheme-serve! "CreateWebResourceResponse failed: 0x~x" (bitwise-and hr #xffffffff)))
-    (define put (cast (vtfn args 5) _fpointer (_fun _pointer _pointer -> _int32)))
-    (put args resp))
+    (define stream (and SHCreateMemStream (SHCreateMemStream data (bytes-length data))))
+    (unless stream
+      (error 'win-scheme-serve! "SHCreateMemStream failed"))
+    (dynamic-wind
+     void
+     (lambda ()
+       (define-values (hr resp) (make-resp env stream 200 (wstr "OK") headers))
+       (unless (and (= hr S_OK) resp)
+         (error 'win-scheme-serve! "CreateWebResourceResponse failed: 0x~x" (bitwise-and hr #xffffffff)))
+       (dynamic-wind
+        void
+        (lambda ()
+          (define put (cast (vtfn args 5) _fpointer (_fun _pointer _pointer -> _int32)))
+          (define put-hr (put args resp))
+          (when (negative? put-hr)
+            (error 'win-scheme-serve! "put_Response failed: 0x~x" (bitwise-and put-hr #xffffffff))))
+        (lambda () (release-com! resp))))
+     (lambda () (release-com! stream))))
   (define (respond-status! code)
     (respond! #"text/plain" (string->bytes/utf-8 (format "~a" code))))
   (with-handlers ([exn:fail? (lambda (e)
