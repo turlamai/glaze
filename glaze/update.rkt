@@ -406,7 +406,7 @@
 ;; --------------------------------------------------------------------------
 ;; Selection, bounded download, verification, and rollback orchestration
 
-(define (copy-limited! input output limit who)
+(define (copy-limited! input output limit who #:progress [progress void])
   (define buffer (make-bytes 65536))
   (let loop ([total 0])
     (define count (read-bytes-avail! buffer input))
@@ -417,6 +417,7 @@
        (when (> next limit)
          (error who "response exceeds configured byte limit"))
        (write-bytes buffer output 0 count)
+       (progress next)
        (loop next)])))
 
 (define (https-url? value)
@@ -488,7 +489,11 @@
       (error 'verify-update-artifact! "Ed25519 artifact signature verification failed")))
   path)
 
-(define (download-update config candidate destination)
+;; Progress is cumulative bytes written to the unverified staging file.
+;; The destination is published only after all signed checks pass.
+(define (download-update config candidate destination #:progress [progress void])
+  (unless (and (procedure? progress) (procedure-arity-includes? progress 1))
+    (raise-argument-error 'download-update "procedure accepting one argument" progress))
   (define artifact (update-candidate-artifact candidate))
   (define maximum (updater-config-maximum-download-bytes config))
   (unless (https-url? (update-artifact-url artifact))
@@ -496,26 +501,30 @@
   (when (> (update-artifact-size artifact) maximum)
     (error 'download-update "signed artifact size exceeds configured download limit"))
   (make-parent-directory* destination)
-  (define partial (path-add-extension destination #".partial"))
-  (when (file-exists? partial)
-    (delete-file partial))
-  (with-handlers ([exn:fail? (lambda (error)
-                               (when (file-exists? partial)
-                                 (delete-file partial))
-                               (raise error))])
-    (define input
-      (open-update-input (update-artifact-url artifact) 'download-update #:https-only? #t))
-    (dynamic-wind void
-                  (lambda ()
-                    (call-with-output-file partial
-                                           #:exists 'truncate/replace
-                                           #:mode 'binary
-                                           (lambda (output)
-                                             (copy-limited! input output maximum 'download-update))))
-                  (lambda () (close-input-port input)))
-    (verify-update-artifact! candidate partial #:public-key (updater-config-public-key config))
-    (rename-file-or-directory partial destination #t)
-    destination))
+  ;; Unique sibling staging avoids competing downloads deleting one another.
+  (define partial (make-temporary-file "glaze-update-~a.partial" #f
+                                       (path-only (path->complete-path destination))))
+  (dynamic-wind
+   void
+   (lambda ()
+     (define input
+       (open-update-input (update-artifact-url artifact) 'download-update #:https-only? #t))
+     (dynamic-wind
+      void
+      (lambda ()
+        (call-with-output-file partial
+          #:exists 'truncate/replace
+          #:mode 'binary
+          (lambda (output)
+            (copy-limited! input output (min maximum (update-artifact-size artifact))
+                           'download-update #:progress progress))))
+      (lambda () (close-input-port input)))
+     (verify-update-artifact! candidate partial #:public-key (updater-config-public-key config))
+     (rename-file-or-directory partial destination #t)
+     destination)
+   (lambda ()
+     (when (file-exists? partial)
+       (delete-file partial)))))
 
 (define (make-install-plan candidate
                            downloaded-path
