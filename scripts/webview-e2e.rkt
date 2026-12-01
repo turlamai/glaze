@@ -585,14 +585,19 @@
       (build-path csp-dir "probe.js")
       (lambda (out)
         (display "document.title=window.inlineExecuted===true?'CSP inline ran':'CSP inline blocked';" out)))
-     (for ([enforced? (in-list '(#t #f))])
+     (for ([mode (in-list '(none enforced report-only combined))])
+       (define enforced? (and (memq mode '(enforced combined)) #t))
+       (define report-only? (and (memq mode '(report-only combined)) #t))
        (define policy "default-src 'self'; script-src 'self'; object-src 'none'")
+       ;; A stricter report-only policy must not block the external probe,
+       ;; even when an enforced policy is present on the same response.
+       (define report-policy "default-src 'none'; script-src 'none'")
        (define transport
          (start-native-transport
           #:api '()
           #:public-dir csp-dir
           #:content-security-policy (and enforced? policy)
-          #:content-security-policy-report-only (and (not enforced?) policy)))
+          #:content-security-policy-report-only (and report-only? report-policy)))
        (dynamic-wind
         void
         (lambda ()
@@ -609,10 +614,10 @@
                (wait-until (lambda ()
                              (member (webview-title wv) '("CSP inline ran" "CSP inline blocked")))
                            30))
-             (check! (format "native CSP (~a): external script reports" enforced?) observed?)
+             (check! (format "native CSP (~a): external script reports" mode) observed?)
              (log (format "native CSP (~a): title=~s stats=~s"
-                          enforced? (webview-title wv) (native-transport-stats transport)))
-             (check! (format "native CSP (~a): inline execution matches policy" enforced?)
+                          mode (webview-title wv) (native-transport-stats transport)))
+             (check! (format "native CSP (~a): inline execution matches policy" mode)
                      (equal? (webview-title wv)
                              (if enforced? "CSP inline blocked" "CSP inline ran"))))
            (lambda () (webview-close wv))))
