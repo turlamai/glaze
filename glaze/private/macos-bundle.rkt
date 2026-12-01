@@ -198,32 +198,56 @@
     (error 'build-app "cannot parse du output: ~a" du-out))
   (define mb (+ (quotient kb 1024) (quotient kb 10240) 64))
   (define rw-image (make-temporary-file "glaze-rw-~a.dmg"))
-  (define attach-output
-    (with-output-to-string
-     (lambda ()
-       (unless (run hdiutil
-                    "create"
-                    "-fs"
-                    "HFS+"
-                    "-volname"
-                    volume-name
-                    "-size"
-                    (format "~am" mb)
-                    "-ov"
-                    (path->string rw-image))
-         (error 'build-app "hdiutil create failed"))
-       (unless (run hdiutil "attach" (path->string rw-image) "-noautoopen" "-readwrite")
-         (error 'build-app "hdiutil attach failed")))))
-  (define mount-path
-    (let* ([line (last (string-split (string-trim attach-output) "\n"))]
-           [fields (string-split line "\t")])
-      (string-trim (last fields))))
-  (unless (run (find-executable-path "cp" #f)
-               "-R"
-               (string-append (path->string staging) "/.")
-               (string-append mount-path "/"))
-    (error 'build-app "copying staged dmg contents failed"))
-  (values rw-image mount-path))
+  ;; Own the temporary file until both attach and copy have succeeded.
+  ;; A failed attach may leave a partially mounted image; retain it unless
+  ;; we know no attach was attempted or have confirmed a normal detach.
+  (define attach-attempted? #f)
+  (define mount-path #f)
+  (with-handlers ([exn:fail?
+                   (lambda (e)
+                     (define safe-to-delete?
+                       (or (not attach-attempted?)
+                           (and mount-path
+                                (with-handlers ([exn:fail? (lambda (_) #f)])
+                                  (detach-dmg! hdiutil mount-path)))))
+                     (if safe-to-delete?
+                         (with-handlers ([exn:fail? void])
+                           (delete-file rw-image))
+                         (fprintf (current-error-port)
+                                  "DMG cleanup incomplete; image retained at ~a\n"
+                                  rw-image))
+                     (raise e))])
+    (define attach-output
+      (with-output-to-string
+       (lambda ()
+         (unless (run hdiutil
+                      "create"
+                      "-fs"
+                      "HFS+"
+                      "-volname"
+                      volume-name
+                      "-size"
+                      (format "~am" mb)
+                      "-ov"
+                      (path->string rw-image))
+           (error 'build-app "hdiutil create failed"))
+         (set! attach-attempted? #t)
+         (unless (run hdiutil "attach" (path->string rw-image) "-noautoopen" "-readwrite")
+           (error 'build-app "hdiutil attach failed")))))
+    (define candidate
+      (let* ([line (last (string-split (string-trim attach-output) "\n"))]
+             [fields (string-split line "\t")])
+        (string-trim (last fields))))
+    (unless (and (string-prefix? candidate "/Volumes/")
+                 (directory-exists? candidate))
+      (error 'build-app "cannot identify mounted dmg volume: ~a" attach-output))
+    (set! mount-path candidate)
+    (unless (run (find-executable-path "cp" #f)
+                 "-R"
+                 (string-append (path->string staging) "/.")
+                 (string-append mount-path "/"))
+      (error 'build-app "copying staged dmg contents failed"))
+    (values rw-image mount-path)))
 
 (define (create-branded-dmg! hdiutil background bundle dmg-path app-name volume-name)
   (define staging (make-temporary-file "glaze-dmg-~a" 'directory))
