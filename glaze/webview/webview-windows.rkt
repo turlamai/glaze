@@ -601,7 +601,9 @@
                         (teardown-controller! wv)
                         (DestroyWindow-maybe hwnd)]
                        [else (DefWindowProcW hwnd msg w l)])]
-                    [(= msg WM_DESTROY) 0]
+                    [(= msg WM_DESTROY)
+                     (hash-remove! wndprocs (cast hwnd _pointer _uintptr))
+                     0]
                     [else (DefWindowProcW hwnd msg w l)]))
                 (_fun _pointer _uint _uintptr _intptr -> _intptr)))
 
@@ -828,14 +830,20 @@
          ;; in-flight controller work and the runtime delivers E_ABORT
          ;; through this callback. Once the window is marked closed that
          ;; abort is expected teardown, not a creation failure.
-         [(and (= errcode E_ABORT) (unbox (win:webview-closed?-box wv)))
-          (log "controller E_ABORT during teardown ignored (glaze#146)")]
+         [(unbox (win:webview-closed?-box wv))
+          ;; The callback owns the incoming reference. Close a late successful
+          ;; controller without retaining it or wiring the application bridge.
+          (when (and (= errcode S_OK) controller)
+            (define close-ctrl (cast (vtfn controller 24) _fpointer (_fun _pointer -> _int32)))
+            (close-ctrl controller))
+          (log "late controller callback ignored during teardown")]
          [(not (= errcode 0))
           (begin
             (log "controller callback error 0x~x" (bitwise-and errcode #xffffffff))
-            (set-box!
-             (win:webview-error-box wv)
-             (error 'open-webview "CreateController failed: 0x~x" (bitwise-and errcode #xffffffff))))]
+            (set-box! (win:webview-error-box wv)
+                      (exn:fail (format "open-webview: CreateController failed: 0x~x"
+                                        (bitwise-and errcode #xffffffff))
+                                (current-continuation-marks))))]
          [else
           (let ()
             ;; AddRef keeps them valid beyond the callback (same STA thread).
@@ -846,9 +854,10 @@
             (if (not (= hr S_OK))
                 (begin
                   (log "get_CoreWebView2 failed 0x~x" (bitwise-and hr #xffffffff))
-                  (set-box!
-                   (win:webview-error-box wv)
-                   (error 'open-webview "get_CoreWebView2 failed: 0x~x" (bitwise-and hr #xffffffff))))
+                  (set-box! (win:webview-error-box wv)
+                            (exn:fail (format "open-webview: get_CoreWebView2 failed: 0x~x"
+                                              (bitwise-and hr #xffffffff))
+                                      (current-continuation-marks))))
                 (let ()
                   (addref cwv)
                   (set-win:webview-cwv-box! wv cwv)
@@ -929,20 +938,28 @@
     (make-com-handler
      IID-EnvHandler
      (lambda (errcode env)
-       (if (not (= errcode 0))
-           (begin
-             (log "environment callback error 0x~x" (bitwise-and errcode #xffffffff))
-             (set-box! (win:webview-error-box wv)
-                       (error 'open-webview
-                              "CreateEnvironment failed: 0x~x"
-                              (bitwise-and errcode #xffffffff))))
-           (let ()
-             (define addref (cast (vtfn env 1) _fpointer (_fun _pointer -> _uint32)))
-             (addref env)
-             (set-box! env-box env)
-             (define create-ctrl
-               (cast (vtfn env 3) _fpointer (_fun _pointer _pointer _pointer -> _int32)))
-             (create-ctrl env (unbox (win:webview-hwnd-box wv)) ctrl-handler))))))
+       (cond
+         [(unbox (win:webview-closed?-box wv))
+          ;; Never create a controller using the destroyed parent HWND.
+          (log "late environment callback ignored during teardown")]
+         [(not (= errcode S_OK))
+          (log "environment callback error 0x~x" (bitwise-and errcode #xffffffff))
+          (set-box! (win:webview-error-box wv)
+                    (exn:fail (format "open-webview: CreateEnvironment failed: 0x~x"
+                                      (bitwise-and errcode #xffffffff))
+                              (current-continuation-marks)))]
+         [else
+          (define addref (cast (vtfn env 1) _fpointer (_fun _pointer -> _uint32)))
+          (addref env)
+          (set-box! env-box env)
+          (define create-ctrl
+            (cast (vtfn env 3) _fpointer (_fun _pointer _pointer _pointer -> _int32)))
+          (define hr (create-ctrl env (unbox (win:webview-hwnd-box wv)) ctrl-handler))
+          (unless (= hr S_OK)
+            (set-box! (win:webview-error-box wv)
+                      (exn:fail (format "open-webview: CreateController request failed: 0x~x"
+                                        (bitwise-and hr #xffffffff))
+                                (current-continuation-marks))))]))))
 
   ;; Init runs on the calling thread so COM callbacks fire during our own
   ;; PeekMessage pump.
@@ -987,10 +1004,15 @@
                          #f
                          instance
                          #f))
+      (unless hwnd
+        (error 'open-webview "CreateWindowExW failed"))
       (set-box! (win:webview-hwnd-box wv) hwnd)
-      (hash-set! wndprocs (cast hwnd _pointer _uintptr) wv)
       (unless (apply-titlebar-theme! hwnd appearance)
+        ;; No controller or close callback has been registered yet.
+        (DestroyWindow-maybe hwnd)
+        (set-box! (win:webview-hwnd-box wv) #f)
         (error 'open-webview "requested Windows title bar appearance unavailable"))
+      (hash-set! wndprocs (cast hwnd _pointer _uintptr) wv)
       (ShowWindow hwnd SW_SHOW)
 
       (define data-folder (wstr (path->string (new-webview2-data-folder))))
@@ -1017,8 +1039,21 @@
           (loop deadline)))))
 
   (do-init)
-  (when (unbox (win:webview-error-box wv))
-    (raise (unbox (win:webview-error-box wv))))
+  (define init-error (unbox (win:webview-error-box wv)))
+  (when (or init-error (not (unbox (win:webview-ready?-box wv))))
+    ;; Mark closed before teardown so late E_ABORT callbacks are harmless.
+    ;; Failed creation must not invoke the application's normal on-close.
+    (set-box! (win:webview-closed?-box wv) #t)
+    (define hwnd (unbox (win:webview-hwnd-box wv)))
+    (when hwnd
+      (hash-remove! wndprocs (cast hwnd _pointer _uintptr))
+      (with-handlers ([exn:fail? (lambda (e) (log "startup teardown: ~a" (exn-message e)))])
+        (teardown-controller! wv))
+      (DestroyWindow-maybe hwnd)
+      (set-box! (win:webview-hwnd-box wv) #f))
+    (if init-error
+        (raise init-error)
+        (error 'open-webview "WebView2 controller initialization timed out")))
 
   ;; Spawn a thread for the ongoing message pump. Deliveries ride the same
   ;; loop: PostWebMessageAsJson from the thread that services this window.
@@ -1119,10 +1154,18 @@
 (define SW_SHOWNORMAL 1)
 
 (define (set-appearance! wv mode)
-  (and (apply-titlebar-theme! (win:webview-hwnd wv) mode)
-       (begin
-         (set-win:webview-appearance! wv mode)
-         #t)))
+  (define hwnd (win:webview-hwnd wv))
+  (and hwnd
+       (not (unbox (win:webview-closed?-box wv)))
+       (cond
+         [(apply-titlebar-theme! hwnd mode)
+          (set-win:webview-appearance! wv mode)
+          #t]
+         [else
+          ;; A partial DWM update may have reset the previous caption colors.
+          ;; Restore the last accepted request, subject to accessibility.
+          (apply-titlebar-theme! hwnd (win:webview-appearance wv))
+          #f])))
 
 (define (set-title! wv t)
   (define hwnd (unbox (win:webview-hwnd-box wv)))
