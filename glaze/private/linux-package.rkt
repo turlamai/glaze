@@ -6,7 +6,8 @@
 ;; independently; one failing tool never blocks the others. Package metadata
 ;; text lives in linux-package-metadata.
 
-(require waybill/packaging/rpm
+(require waybill/packaging/appimage
+         waybill/packaging/rpm
          waybill/packaging/deb
          racket/file
          racket/list
@@ -223,13 +224,8 @@
                (define ok?
                  (case tool
                    [("appimagetool")
-                    ;; appimagetool ships AS an AppImage; hosts without
-                    ;; FUSE (CI runners, containers) must run it via
-                    ;; self-extraction instead of a runtime mount.
-                    (putenv "APPIMAGE_EXTRACT_AND_RUN" "1")
-                    (run (find-executable-path "appimagetool" #f)
-                         (path->string appdir)
-                         (path->string appimage-path))]
+                    (build-appimage! appdir appimage-path
+                                     #:appimagetool (find-executable-path "appimagetool" #f))]
                    [else
                     (putenv "OUTPUT" (path->string appimage-path))
                     (run (find-executable-path "linuxdeploy" #f)
