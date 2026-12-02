@@ -400,21 +400,23 @@
           ;; pump loop forwards the stash on its next pass.
           (native-transport-message-deferred! (native-wiring-transport wiring) text))))))
 
-;; JavaScript snippets awaiting evaluateJavaScript on the pump thread:
-;; (cons webview js-string), FIFO so per-window delivery order is stable.
+;; Preserve window identity and check its lifecycle at dispatch time.
+;; FIFO keeps per-window delivery order stable.
 (define deliver-queue (make-async-channel #f))
 
 (define (drain-deliveries!)
   (let loop ()
     (define v (async-channel-try-get deliver-queue))
     (when v
-      (with-handlers ([exn:fail? (lambda (_) (void))])
-        (tellv (car v)
-               evaluateJavaScript:
-               (->nsstring (native-delivery-js (cdr v)))
-               completionHandler:
-               #:type _id
-               #f))
+      (define wv (car v))
+      (unless (unbox (mac:webview-closed?-box wv))
+        (with-handlers ([exn:fail? (lambda (_) (void))])
+          (tellv (mac:webview-webview wv)
+                 evaluateJavaScript:
+                 (->nsstring (native-delivery-js (cdr v)))
+                 completionHandler:
+                 #:type _id
+                 #f)))
       (loop))))
 
 (define (drain-scheme-responses!)
@@ -719,7 +721,9 @@
                                (lambda ()
                                  (for/list ([w (hash-values native-wirings)])
                                    (native-wiring-transport w)))))
-        (for ([t (in-list wirings)])
+        ;; Each transport is registered under both its scheme and script
+        ;; handlers; dispatch each transport only once per pump iteration.
+        (for ([t (in-list (remove-duplicates wirings eq?))])
           (for ([raw (in-list (native-transport-take-deferred! t))])
             (native-transport-message! t raw)))
         ;; Serve resources stashed by the scheme callbacks, from full
@@ -849,7 +853,9 @@
     (native-wiring-put! (cast scheme-handler _id _uintptr) wiring)
     (native-wiring-put! (cast script-handler _id _uintptr) wiring)
     (native-transport-set-deliver! native-transport
-                                   (lambda (js) (async-channel-put deliver-queue (cons webview js)))))
+                                   (lambda (js)
+                                     (unless (unbox closed?)
+                                       (async-channel-put deliver-queue (cons wv js))))))
   (navigate wv url)
 
   (tellv window makeKeyAndOrderFront: #:type _id window)
