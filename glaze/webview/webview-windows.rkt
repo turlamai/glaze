@@ -604,7 +604,11 @@
                         (DestroyWindow-maybe hwnd)]
                        [else (DefWindowProcW hwnd msg w l)])]
                     [(= msg WM_DESTROY)
-                     (hash-remove! wndprocs (cast hwnd _pointer _uintptr))
+                     (define key (cast hwnd _pointer _uintptr))
+                     (define wv (hash-ref wndprocs key #f))
+                     (when wv
+                       (set-box! (win:webview-hwnd-box wv) #f))
+                     (hash-remove! wndprocs key)
                      0]
                     [else (DefWindowProcW hwnd msg w l)]))
                 (_fun _pointer _uint _uintptr _intptr -> _intptr)))
@@ -1090,8 +1094,7 @@
     (teardown-controller! wv)
     (define hwnd (unbox (win:webview-hwnd-box wv)))
     (when hwnd
-      (DestroyWindow-maybe hwnd)
-      (PostMessageW hwnd WM_QUIT 0 0))
+      (DestroyWindow-maybe hwnd))
     (sync/timeout 1 (thread-dead-evt (win:webview-thread wv)))))
 
 ;; Post-open Navigate against the retained ICoreWebView2 (same STA thread).
