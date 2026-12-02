@@ -14,7 +14,6 @@
     "web-server"
     "web-server-lib"
     "db-lib"
-    "crypto-lib"
     "net-lib"
     ;; Shared application contract (value codec, structured errors,
     ;; lifecycle, schema), resolved through the Racket package catalog.

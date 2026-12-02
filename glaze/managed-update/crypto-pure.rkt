@@ -15,7 +15,8 @@
 (require net/base64
          racket/bytes
          racket/list
-         racket/string)
+         racket/string
+         (prefix-in ed: ed25519))
 
 (provide pure-ed25519-key
          pure-ed25519-key?
@@ -48,10 +49,7 @@
   #"\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20")
 (define openssh-algorithm #"ssh-ed25519")
 
-(define (available?)
-  (with-handlers ([exn:fail? (lambda (_) #f)])
-    (dynamic-require 'ed25519 #f)
-    #t))
+(define (available?) #t)
 
 (define (decode-private-bytes who raw)
   (or (and (bytes? raw)
@@ -113,15 +111,11 @@
   (unless (and (pure-ed25519-key? key)
                (eq? (pure-ed25519-key-kind key) 'private))
     (raise-argument-error 'sign "pure-ed25519 private key" key))
-  (dynamic-require 'ed25519 #f)
-  ((dynamic-require 'ed25519 'sign)
-   message (pure-ed25519-key-raw key)))
+  (ed:sign message (pure-ed25519-key-raw key)))
 
 (define (verify key message signature)
   (unless (and (pure-ed25519-key? key)
                (eq? (pure-ed25519-key-kind key) 'public))
     (raise-argument-error 'verify "pure-ed25519 public key" key))
-  (dynamic-require 'ed25519 #f)
   (and (bytes? signature) (= 64 (bytes-length signature))
-       ((dynamic-require 'ed25519 'verify)
-        message signature (pure-ed25519-key-raw key))))
+       (ed:verify message signature (pure-ed25519-key-raw key))))
