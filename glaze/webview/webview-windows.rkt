@@ -599,9 +599,10 @@
                      (cond
                        [(and wv (not (unbox (win:webview-closed?-box wv))))
                         (set-box! (win:webview-closed?-box wv) #t)
-                        ((win:webview-on-close wv))
-                        (teardown-controller! wv)
-                        (DestroyWindow-maybe hwnd)]
+                        (with-handlers ([exn:fail? (lambda (e)
+                                                     ((current-glaze-error-reporter) e "webview:close"))])
+                          (finish-close! wv))
+                        0]
                        [else (DefWindowProcW hwnd msg w l)])]
                     [(= msg WM_DESTROY)
                      (define key (cast hwnd _pointer _uintptr))
@@ -1087,15 +1088,26 @@
   (set-win:webview-thread! wv (thread pump-loop))
   wv)
 
+;; Application callbacks must not prevent native teardown. Keep the HWND
+;; available during on-close so the public wrapper can save window geometry.
+(define (finish-close! wv)
+  (dynamic-wind
+   void
+   (lambda () ((win:webview-on-close wv)))
+   (lambda ()
+     (dynamic-wind
+      void
+      (lambda () (teardown-controller! wv))
+      (lambda ()
+        (define hwnd (unbox (win:webview-hwnd-box wv)))
+        (when hwnd (DestroyWindow-maybe hwnd)))))))
+
 (define (close wv)
   (unless (unbox (win:webview-closed?-box wv))
     (set-box! (win:webview-closed?-box wv) #t)
-    ((win:webview-on-close wv))
-    (teardown-controller! wv)
-    (define hwnd (unbox (win:webview-hwnd-box wv)))
-    (when hwnd
-      (DestroyWindow-maybe hwnd))
-    (sync/timeout 1 (thread-dead-evt (win:webview-thread wv)))))
+    (finish-close! wv)
+    (unless (eq? (current-thread) (win:webview-thread wv))
+      (sync/timeout 1 (thread-dead-evt (win:webview-thread wv))))))
 
 ;; Post-open Navigate against the retained ICoreWebView2 (same STA thread).
 (define (navigate wv url)
