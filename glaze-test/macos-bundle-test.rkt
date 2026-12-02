@@ -105,26 +105,28 @@
 
 ;; A transient busy volume is retried; persistent failure stays fatal
 ;; to the caller. No host tools or wall-clock sleeps in these tests.
-(let ([attempts 0] [pauses 0])
-  (check-true
-   (detach-dmg! "hdiutil" "/Volumes/Test"
-                #:run (lambda args
-                        (check-equal? args '("hdiutil" "detach" "/Volumes/Test"))
-                        (set! attempts (add1 attempts))
-                        (= attempts 3))
-                #:sleep (lambda (seconds)
-                          (check-equal? seconds 1)
-                          (set! pauses (add1 pauses)))))
+(let ([attempts 0]
+      [pauses 0])
+  (check-true (detach-dmg! "hdiutil"
+                           "/Volumes/Test"
+                           #:run (lambda args
+                                   (check-equal? args '("hdiutil" "detach" "/Volumes/Test"))
+                                   (set! attempts (add1 attempts))
+                                   (= attempts 3))
+                           #:sleep (lambda (seconds)
+                                     (check-equal? seconds 1)
+                                     (set! pauses (add1 pauses)))))
   (check-equal? attempts 3)
   (check-equal? pauses 2))
 
-(let ([attempts 0] [pauses 0])
-  (check-false
-   (detach-dmg! "hdiutil" "/Volumes/Test"
-                #:run (lambda args
-                        (set! attempts (add1 attempts))
-                        #f)
-                #:sleep (lambda (_) (set! pauses (add1 pauses)))))
+(let ([attempts 0]
+      [pauses 0])
+  (check-false (detach-dmg! "hdiutil"
+                            "/Volumes/Test"
+                            #:run (lambda args
+                                    (set! attempts (add1 attempts))
+                                    #f)
+                            #:sleep (lambda (_) (set! pauses (add1 pauses)))))
   (check-equal? attempts 5)
   (check-equal? pauses 4))
 
