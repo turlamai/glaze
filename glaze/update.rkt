@@ -5,7 +5,8 @@
 ;; Platform-specific elevation and process replacement stay in adapters;
 ;; the security-sensitive selection, verification, and rollback live here.
 
-(require json
+(require (only-in waybill verify-artifact!)
+         json
          net/base64
          net/http-client
          net/url
@@ -463,21 +464,9 @@
   (unless (update-candidate? candidate)
     (raise-argument-error 'verify-update-artifact! "update-candidate?" candidate))
   (define artifact (update-candidate-artifact candidate))
-  (unless (= (file-size path) (update-artifact-size artifact))
-    (raise-arguments-error 'verify-update-artifact!
-                           "download size does not match signed manifest"
-                           "expected"
-                           (update-artifact-size artifact)
-                           "actual"
-                           (file-size path)))
-  (define actual (string-downcase (sha256-file path)))
-  (unless (string=? actual (update-artifact-sha256 artifact))
-    (raise-arguments-error 'verify-update-artifact!
-                           "download SHA-256 does not match signed manifest"
-                           "expected"
-                           (update-artifact-sha256 artifact)
-                           "actual"
-                           actual))
+  (verify-artifact! path
+                    (update-artifact-size artifact)
+                    (update-artifact-sha256 artifact))
   (when (update-artifact-signature artifact)
     (unless public-key
       (error 'verify-update-artifact! "artifact signature is present but no public key was supplied"))
