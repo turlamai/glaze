@@ -6,7 +6,8 @@
 ;; independently; one failing tool never blocks the others. Package metadata
 ;; text lives in linux-package-metadata.
 
-(require racket/file
+(require waybill/packaging/deb
+         racket/file
          racket/list
          racket/path
          racket/string
@@ -152,9 +153,7 @@
                       (display (deb-control app-name version publisher (deb-arch-name)) out))
                     #:exists 'replace)
                    (define deb-path (build-path dist (string-append app-name ".deb")))
-                   (and (run dpkg-deb "--root-owner-group" "--build" root (path->string deb-path))
-                        (file-exists? deb-path)
-                        deb-path))
+                   (build-deb! root deb-path #:dpkg-deb dpkg-deb))
                  (lambda () (delete-tree-quietly! root))))))))
 
 (define (linux-rpm! dist app-name version publisher identifier [icon-path #f])
