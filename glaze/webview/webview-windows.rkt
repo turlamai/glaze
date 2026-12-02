@@ -735,7 +735,8 @@
     (dynamic-wind
      void
      (lambda ()
-       (define-values (hr resp) (make-resp env stream status (wstr (if (= status 200) "OK" "Not Found")) headers))
+       (define-values (hr resp)
+         (make-resp env stream status (wstr (if (= status 200) "OK" "Not Found")) headers))
        (unless (and (= hr S_OK) resp)
          (error 'win-scheme-serve!
                 "CreateWebResourceResponse failed: 0x~x"
