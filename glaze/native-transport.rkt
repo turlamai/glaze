@@ -372,10 +372,15 @@
 
 ;; The host wiring installs this once it has a WebView handle: deliver! runs
 ;; on any transport thread and must hop the snippet to the UI thread.
+;; A stopped transport must not retain a newly registered host callback.
 (define (native-transport-set-deliver! t deliver!)
   (unless (procedure? deliver!)
     (raise-argument-error 'native-transport-set-deliver! "procedure?" deliver!))
-  (set-box! (native-transport-deliver-box t) deliver!))
+  (call-with-semaphore (native-transport-lifecycle-lock t)
+                       (lambda ()
+                         (when (eq? (unbox (native-transport-state-box t)) 'running)
+                           (set-box! (native-transport-deliver-box t) deliver!))))
+  (void))
 
 (define (native-transport-stats t)
   (unbox (native-transport-stats-box t)))
@@ -402,6 +407,9 @@
                               (define ports (hash-values streams))
                               (define writers (hash-values stream-writers))
                               (set-box! (native-transport-state-box t) 'stopping)
+                              ;; The host callback can retain the native window and its queue.
+                              ;; Release it under the same lock as delivery and registration.
+                              (set-box! (native-transport-deliver-box t) void)
                               (set-box! (native-transport-threads-box t) '())
                               (hash-clear! streams)
                               (hash-clear! stream-writers)
