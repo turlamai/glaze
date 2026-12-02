@@ -3,7 +3,8 @@
 ;; Deterministic Linux package metadata and the generated fallback icon. The
 ;; actual toolchain invocation/staging is owned by glaze/private/linux-package.
 
-(require racket/list
+(require (prefix-in wb: waybill/packaging/linux-metadata)
+         racket/list
          racket/path
          racket/string
          "png.rkt")
@@ -23,54 +24,16 @@
 ;; deb Architecture / rpm BuildArch names.
 (define (deb-arch-name)
   (case (system-type 'arch)
-    [(x86_64 amd64) "amd64"]
-    [(aarch64 arm64) "arm64"]
+    [(x86_64 amd64 aarch64 arm64) (wb:deb-architecture)]
     [else "all"]))
 
 (define (rpm-arch-name)
   (case (system-type 'arch)
-    [(x86_64 amd64) "x86_64"]
-    [(aarch64 arm64) "aarch64"]
+    [(x86_64 amd64 aarch64 arm64) (wb:rpm-architecture)]
     [else "noarch"]))
 
-;; deb Package names are lowercase [a-z0-9+-.].
-(define (sanitize-package-name app-name)
-  (define lowered (string-downcase app-name))
-  (define cleaned
-    (regexp-replace* #rx"-*$"
-                     (regexp-replace* #rx"^-*"
-                                      (apply string-append
-                                             (for/list ([c (in-string lowered)])
-                                               (if (or (char<=? #\a c #\z)
-                                                       (char<=? #\0 c #\9)
-                                                       (memq c '(#\. #\+ #\-)))
-                                                   (string c)
-                                                   "-")))
-                                      "")
-                     ""))
-  (if (non-empty-string? cleaned) cleaned "app"))
-
-;; rpm Version fields reject dashes.
-;; Debian and rpm compare a prerelease after the release when it is written
-;; "1.0.0.beta" (that is newer than 1.0.0); "~" is the ordering marker that
-;; places it before. Map the SemVer prerelease separator to "~" and replace
-;; any other punctuation, so installing stable over a beta is an upgrade.
-(define (sanitize-package-version version)
-  (define seen-prerelease? #f)
-  (define cleaned
-    (apply string-append
-           (for/list ([c (in-string version)])
-             (cond
-               [(or (char-alphabetic? c) (char-numeric? c)) (string c)]
-               [(memq c '(#\. #\+)) (string c)]
-               [(char=? c #\-)
-                (if seen-prerelease?
-                    "."
-                    (begin
-                      (set! seen-prerelease? #t)
-                      "~"))]
-               [else "."]))))
-  (if (non-empty-string? cleaned) cleaned "0.0.0"))
+(define sanitize-package-name wb:glaze-package-name)
+(define sanitize-package-version wb:glaze-package-version)
 
 ;; The icon name is the hicolor/AppDir icon stem; appimagetool refuses a
 ;; desktop file without a resolvable Icon entry.
