@@ -411,8 +411,14 @@
     (when js
       (unless (unbox (lin:webview-closed?-box wv))
         (with-handlers ([exn:fail? (lambda (_) (void))])
-          (webkit_web_view_evaluate_javascript
-           (lin:webview-webview wv) (native-delivery-js js) -1 #f #f #f #f #f)))
+          (webkit_web_view_evaluate_javascript (lin:webview-webview wv)
+                                               (native-delivery-js js)
+                                               -1
+                                               #f
+                                               #f
+                                               #f
+                                               #f
+                                               #f)))
       (loop))))
 
 (define (pump-loop wv transport)
@@ -607,11 +613,10 @@
              "[glaze-linux-webview] glz1 signal connected, handler-id=~s ucm-bound?=~s\n"
              handler-id
              (and webkit_user_content_manager_register_script_message_handler #t))
-    (native-transport-set-deliver!
-     native-transport
-     (lambda (js)
-       (unless (unbox (lin:webview-closed?-box wv))
-         (async-channel-put (lin:webview-deliver-queue wv) js)))))
+    (native-transport-set-deliver! native-transport
+                                   (lambda (js)
+                                     (unless (unbox (lin:webview-closed?-box wv))
+                                       (async-channel-put (lin:webview-deliver-queue wv) js)))))
   (set-lin:webview-thread! wv (thread (lambda () (pump-loop wv native-transport))))
   wv)
 
