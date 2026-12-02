@@ -203,20 +203,19 @@
   ;; we know no attach was attempted or have confirmed a normal detach.
   (define attach-attempted? #f)
   (define mount-path #f)
-  (with-handlers ([exn:fail?
-                   (lambda (e)
-                     (define safe-to-delete?
-                       (or (not attach-attempted?)
-                           (and mount-path
-                                (with-handlers ([exn:fail? (lambda (_) #f)])
-                                  (detach-dmg! hdiutil mount-path)))))
-                     (if safe-to-delete?
-                         (with-handlers ([exn:fail? void])
-                           (delete-file rw-image))
-                         (fprintf (current-error-port)
-                                  "DMG cleanup incomplete; image retained at ~a\n"
-                                  rw-image))
-                     (raise e))])
+  (with-handlers ([exn:fail? (lambda (e)
+                               (define safe-to-delete?
+                                 (or (not attach-attempted?)
+                                     (and mount-path
+                                          (with-handlers ([exn:fail? (lambda (_) #f)])
+                                            (detach-dmg! hdiutil mount-path)))))
+                               (if safe-to-delete?
+                                   (with-handlers ([exn:fail? void])
+                                     (delete-file rw-image))
+                                   (fprintf (current-error-port)
+                                            "DMG cleanup incomplete; image retained at ~a\n"
+                                            rw-image))
+                               (raise e))])
     (define attach-output
       (with-output-to-string
        (lambda ()
@@ -238,8 +237,7 @@
       (let* ([line (last (string-split (string-trim attach-output) "\n"))]
              [fields (string-split line "\t")])
         (string-trim (last fields))))
-    (unless (and (string-prefix? candidate "/Volumes/")
-                 (directory-exists? candidate))
+    (unless (and (string-prefix? candidate "/Volumes/") (directory-exists? candidate))
       (error 'build-app "cannot identify mounted dmg volume: ~a" attach-output))
     (set! mount-path candidate)
     (unless (run (find-executable-path "cp" #f)
@@ -254,48 +252,48 @@
   (define rw-image #f)
   (define detached? #f)
   (define script-path (build-path staging "dmg-style.applescript"))
-  (dynamic-wind (lambda () #f)
-                (lambda ()
-                  (stage-dmg-root bundle staging app-name)
-                  (make-directory* (build-path staging ".background"))
-                  (copy-file background (build-path staging ".background" "background.png"))
-                  (define-values (rw mount-path) (make-rw-image! hdiutil staging volume-name))
-                  (set! rw-image rw)
-                  (with-handlers ([exn:fail? (lambda (e)
-                                               (with-handlers ([exn:fail? void])
-                                                 (set! detached? (detach-dmg! hdiutil mount-path)))
-                                               (unless detached?
-                                                 (fprintf (current-error-port)
-                                                          "DMG cleanup incomplete; image retained at ~a\n"
-                                                          rw-image))
-                                               (raise e))])
-                    (define disk-name (last (string-split mount-path "/")))
-                    (call-with-output-file script-path
-                                           #:exists 'truncate/replace
-                                           (lambda (out)
-                                             (display (dmg-style-applescript disk-name app-name) out)))
-                    (unless (run (find-executable-path "osascript" #f) (path->string script-path))
-                      (error 'build-app "DMG layout script failed; see output above"))
-                    (when (find-executable-path "sync" #f)
-                      (run (find-executable-path "sync" #f))))
-                  (unless (detach-dmg! hdiutil mount-path)
-                    (error 'build-app "hdiutil detach failed; image retained at ~a" rw-image))
-                  (set! detached? #t)
-                  (when (file-exists? dmg-path)
-                    (delete-file dmg-path))
-                  (unless (run hdiutil
-                               "convert"
-                               (path->string rw-image)
-                               "-format"
-                               "UDZO"
-                               "-ov"
-                               "-o"
-                               (path->string dmg-path))
-                    (error 'build-app "hdiutil convert failed"))
-                  dmg-path)
-                (lambda ()
-                  (when (and rw-image detached?)
-                    (with-handlers ([exn:fail? void])
-                      (delete-file rw-image)))
-                  (when (directory-exists? staging)
-                    (delete-directory/files staging)))))
+  (dynamic-wind
+   (lambda () #f)
+   (lambda ()
+     (stage-dmg-root bundle staging app-name)
+     (make-directory* (build-path staging ".background"))
+     (copy-file background (build-path staging ".background" "background.png"))
+     (define-values (rw mount-path) (make-rw-image! hdiutil staging volume-name))
+     (set! rw-image rw)
+     (with-handlers ([exn:fail? (lambda (e)
+                                  (with-handlers ([exn:fail? void])
+                                    (set! detached? (detach-dmg! hdiutil mount-path)))
+                                  (unless detached?
+                                    (fprintf (current-error-port)
+                                             "DMG cleanup incomplete; image retained at ~a\n"
+                                             rw-image))
+                                  (raise e))])
+       (define disk-name (last (string-split mount-path "/")))
+       (call-with-output-file script-path
+                              #:exists 'truncate/replace
+                              (lambda (out) (display (dmg-style-applescript disk-name app-name) out)))
+       (unless (run (find-executable-path "osascript" #f) (path->string script-path))
+         (error 'build-app "DMG layout script failed; see output above"))
+       (when (find-executable-path "sync" #f)
+         (run (find-executable-path "sync" #f))))
+     (unless (detach-dmg! hdiutil mount-path)
+       (error 'build-app "hdiutil detach failed; image retained at ~a" rw-image))
+     (set! detached? #t)
+     (when (file-exists? dmg-path)
+       (delete-file dmg-path))
+     (unless (run hdiutil
+                  "convert"
+                  (path->string rw-image)
+                  "-format"
+                  "UDZO"
+                  "-ov"
+                  "-o"
+                  (path->string dmg-path))
+       (error 'build-app "hdiutil convert failed"))
+     dmg-path)
+   (lambda ()
+     (when (and rw-image detached?)
+       (with-handlers ([exn:fail? void])
+         (delete-file rw-image)))
+     (when (directory-exists? staging)
+       (delete-directory/files staging)))))
