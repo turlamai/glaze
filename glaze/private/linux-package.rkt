@@ -6,7 +6,8 @@
 ;; independently; one failing tool never blocks the others. Package metadata
 ;; text lives in linux-package-metadata.
 
-(require waybill/packaging/deb
+(require waybill/packaging/rpm
+         waybill/packaging/deb
          racket/file
          racket/list
          racket/path
@@ -163,46 +164,26 @@
                                         (exn-message e))
                                #f)])
     (define rpmbuild (find-executable-path "rpmbuild" #f))
-    (and
-     rpmbuild
-     (let ()
-       (define root (linux-staging-tree dist app-name icon-path))
-       (and root
-            (dynamic-wind
-             (lambda () (void))
-             (lambda ()
-               (define top (make-temporary-file "glaze-rpm-~a" 'directory))
-               (for ([sub (in-list '("BUILD" "RPMS" "SOURCES" "SPECS" "SRPMS"))])
-                 (make-directory* (build-path top sub)))
-               (define spec-path (build-path top "SPECS" (string-append app-name ".spec")))
-               (call-with-output-file
-                spec-path
-                (lambda (out)
-                  (display
-                   (rpm-spec app-name version publisher root (linux-icon-bucket app-name icon-path))
-                   out))
-                #:exists 'replace)
-               (define ok?
-                 (run rpmbuild
-                      "-bb"
-                      (path->string spec-path)
-                      "--define"
-                      (string-append "_topdir " (path->string top))))
-               (define rpm-path (build-path dist (string-append app-name ".rpm")))
-               (when ok?
-                 (define candidate
-                   (let loop ([dir (build-path top "RPMS")])
-                     (append-map (lambda (entry)
-                                   (define full (build-path dir entry))
-                                   (cond
-                                     [(directory-exists? full) (loop full)]
-                                     [(string-suffix? (path->string entry) ".rpm") (list full)]
-                                     [else '()]))
-                                 (directory-list dir))))
-                 (when (pair? candidate)
-                   (copy-file (first candidate) rpm-path #t)))
-               (and (file-exists? rpm-path) rpm-path))
-             (lambda () (delete-tree-quietly! root))))))))
+    (and rpmbuild
+         (let ([root (linux-staging-tree dist app-name icon-path)])
+           (and root
+                (dynamic-wind
+                  void
+                  (lambda ()
+                    (define spec (make-temporary-file "glaze-rpm-~a.spec"))
+                    (dynamic-wind
+                      void
+                      (lambda ()
+                        (call-with-output-file spec
+                          #:exists 'replace
+                          (lambda (out)
+                            (display (rpm-spec app-name version publisher root
+                                               (linux-icon-bucket app-name icon-path)) out)))
+                        (build-rpm! root spec
+                                    (build-path dist (string-append app-name ".rpm"))
+                                    #:rpmbuild rpmbuild))
+                      (lambda () (delete-file spec))))
+                  (lambda () (delete-tree-quietly! root))))))))
 
 (define (linux-appimage! dist app-name [icon-path #f])
   (with-handlers ([exn:fail? (lambda (e)
