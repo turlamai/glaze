@@ -5,7 +5,7 @@
 ;; Platform-specific elevation and process replacement stay in adapters;
 ;; the security-sensitive selection, verification, and rollback live here.
 
-(require (only-in waybill verify-artifact!)
+(require (only-in waybill verify-artifact! download-artifact!)
          json
          net/base64
          net/http-client
@@ -460,13 +460,7 @@
          item))
      (and artifact (update-candidate manifest artifact))]))
 
-(define (verify-update-artifact! candidate path #:public-key [public-key #f])
-  (unless (update-candidate? candidate)
-    (raise-argument-error 'verify-update-artifact! "update-candidate?" candidate))
-  (define artifact (update-candidate-artifact candidate))
-  (verify-artifact! path
-                    (update-artifact-size artifact)
-                    (update-artifact-sha256 artifact))
+(define (verify-artifact-signature! artifact path public-key)
   (when (update-artifact-signature artifact)
     (unless public-key
       (error 'verify-update-artifact! "artifact signature is present but no public key was supplied"))
@@ -477,6 +471,17 @@
       (error 'verify-update-artifact! "Ed25519 artifact signature verification failed")))
   path)
 
+(define (verify-update-artifact! candidate path #:public-key [public-key #f])
+  (unless (update-candidate? candidate)
+    (raise-argument-error 'verify-update-artifact! "update-candidate?" candidate))
+  (define artifact (update-candidate-artifact candidate))
+  (verify-artifact! path
+                    (update-artifact-size artifact)
+                    (update-artifact-sha256 artifact)
+                    #:validate
+                    (lambda (file)
+                      (verify-artifact-signature! artifact file public-key))))
+
 (define (download-update config candidate destination)
   (define artifact (update-candidate-artifact candidate))
   (define maximum (updater-config-maximum-download-bytes config))
@@ -484,27 +489,14 @@
     (error 'download-update "signed artifact URL must use HTTPS"))
   (when (> (update-artifact-size artifact) maximum)
     (error 'download-update "signed artifact size exceeds configured download limit"))
-  (make-parent-directory* destination)
-  (define partial (path-add-extension destination #".partial"))
-  (when (file-exists? partial)
-    (delete-file partial))
-  (with-handlers ([exn:fail? (lambda (error)
-                               (when (file-exists? partial)
-                                 (delete-file partial))
-                               (raise error))])
-    (define input
-      (open-update-input (update-artifact-url artifact) 'download-update #:https-only? #t))
-    (dynamic-wind void
-                  (lambda ()
-                    (call-with-output-file partial
-                                           #:exists 'truncate/replace
-                                           #:mode 'binary
-                                           (lambda (output)
-                                             (copy-limited! input output maximum 'download-update))))
-                  (lambda () (close-input-port input)))
-    (verify-update-artifact! candidate partial #:public-key (updater-config-public-key config))
-    (rename-file-or-directory partial destination #t)
-    destination))
+  (download-artifact! (update-artifact-url artifact) destination
+                      #:size (update-artifact-size artifact)
+                      #:sha256 (update-artifact-sha256 artifact)
+                      #:maximum-bytes maximum
+                      #:validate
+                      (lambda (file)
+                        (verify-artifact-signature!
+                         artifact file (updater-config-public-key config)))))
 
 (define (make-install-plan candidate
                            downloaded-path
