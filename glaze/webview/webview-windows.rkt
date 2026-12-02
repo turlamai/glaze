@@ -707,7 +707,7 @@
   (define transport (native-wiring-transport wiring))
   (define env (native-wiring-env wiring))
   (trace "scheme: wiring ok, env=~s" (and env #t))
-  (define (respond! mime data)
+  (define (respond! mime data [status 200])
     (trace "scheme: respond mime=~a len=~a" (bytes->string/latin-1 mime) (bytes-length data))
     (define make-resp
       (cast (vtfn env 4)
@@ -722,11 +722,10 @@
                   (r : _int32)
                   ->
                   (values r p))))
-    (define bare-mime (car (regexp-split #rx";" (bytes->string/latin-1 mime))))
     (define headers
       (wstr (apply string-append
                    "Content-Type: "
-                   bare-mime
+                   (bytes->string/latin-1 mime)
                    "\r\nX-Content-Type-Options: nosniff"
                    (for/list ([entry (in-list (native-transport-csp-headers transport))])
                      (string-append "\r\n" (car entry) ": " (cdr entry))))))
@@ -736,7 +735,7 @@
     (dynamic-wind
      void
      (lambda ()
-       (define-values (hr resp) (make-resp env stream 200 (wstr "OK") headers))
+       (define-values (hr resp) (make-resp env stream status (wstr (if (= status 200) "OK" "Not Found")) headers))
        (unless (and (= hr S_OK) resp)
          (error 'win-scheme-serve!
                 "CreateWebResourceResponse failed: 0x~x"
@@ -751,7 +750,7 @@
         (lambda () (release-com! resp))))
      (lambda () (release-com! stream))))
   (define (respond-status! code)
-    (respond! #"text/plain" (string->bytes/utf-8 (format "~a" code))))
+    (respond! #"text/plain; charset=utf-8" (string->bytes/utf-8 (format "~a" code)) code))
   (with-handlers ([exn:fail? (lambda (e)
                                (log "scheme: EXN ~a" (exn-message e))
                                ((current-glaze-error-reporter) e "glz1:scheme")
