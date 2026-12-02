@@ -97,6 +97,11 @@
     [e (format "~a" e)]
     [else "the native backend reported that it is unavailable"]))
 
+;; The diagnostic slot can hold an exception or a string. Match the
+;; normalized message, never the exception object itself.
+(define (retryable-webview-error? e)
+  (regexp-match? #rx"0x80004004" (webview-error->message e)))
+
 (define (webview-diagnostic [e (webview-last-error)])
   (string-append "Native WebView could not start: "
                  (webview-error->message e)
@@ -253,7 +258,7 @@
       (if (and (not result)
                (eq? (system-type 'os) 'windows)
                (< attempts 2)
-               (regexp-match? #rx"0x80004004" (or (webview-last-error) "")))
+               (retryable-webview-error? (webview-last-error)))
           (begin
             (sleep 0.75)
             (loop (add1 attempts)))
@@ -429,6 +434,12 @@
 
 (module+ test
   (require rackunit)
+  (check-true (retryable-webview-error? "CreateController failed: 0x80004004"))
+  (check-true (retryable-webview-error? (exn:fail "CreateController failed: 0x80004004"
+                                                 (current-continuation-marks))))
+  (check-false (retryable-webview-error? (exn:fail "initialization timed out"
+                                                  (current-continuation-marks))))
+  (check-false (retryable-webview-error? #f))
   (define cache (box #f))
   (check-exn exn:fail?
              (lambda ()
