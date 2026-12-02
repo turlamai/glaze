@@ -45,7 +45,15 @@
          verify-update-artifact!
          make-install-plan
          make-replace-install-plan
-         execute-install-plan!)
+         execute-install-plan!
+         make-managed-updater
+         managed-updater?
+         managed-updater-state
+         managed-updater-check!
+         managed-updater-download!
+         managed-updater-start-download!
+         managed-updater-wait
+         managed-updater-cancel!)
 
 (define update-manifest-schema-version 1)
 
@@ -406,7 +414,7 @@
 ;; --------------------------------------------------------------------------
 ;; Selection, bounded download, verification, and rollback orchestration
 
-(define (copy-limited! input output limit who)
+(define (copy-limited! input output limit who #:progress [progress void])
   (define buffer (make-bytes 65536))
   (let loop ([total 0])
     (define count (read-bytes-avail! buffer input))
@@ -417,6 +425,7 @@
        (when (> next limit)
          (error who "response exceeds configured byte limit"))
        (write-bytes buffer output 0 count)
+       (progress next)
        (loop next)])))
 
 (define (https-url? value)
@@ -488,7 +497,11 @@
       (error 'verify-update-artifact! "Ed25519 artifact signature verification failed")))
   path)
 
-(define (download-update config candidate destination)
+;; Progress is cumulative bytes written to the unverified staging file.
+;; The destination is published only after all signed checks pass.
+(define (download-update config candidate destination #:progress [progress void])
+  (unless (and (procedure? progress) (procedure-arity-includes? progress 1))
+    (raise-argument-error 'download-update "procedure accepting one argument" progress))
   (define artifact (update-candidate-artifact candidate))
   (define maximum (updater-config-maximum-download-bytes config))
   (unless (https-url? (update-artifact-url artifact))
@@ -496,26 +509,186 @@
   (when (> (update-artifact-size artifact) maximum)
     (error 'download-update "signed artifact size exceeds configured download limit"))
   (make-parent-directory* destination)
-  (define partial (path-add-extension destination #".partial"))
-  (when (file-exists? partial)
-    (delete-file partial))
-  (with-handlers ([exn:fail? (lambda (error)
-                               (when (file-exists? partial)
-                                 (delete-file partial))
-                               (raise error))])
-    (define input
-      (open-update-input (update-artifact-url artifact) 'download-update #:https-only? #t))
-    (dynamic-wind void
-                  (lambda ()
-                    (call-with-output-file partial
-                                           #:exists 'truncate/replace
-                                           #:mode 'binary
-                                           (lambda (output)
-                                             (copy-limited! input output maximum 'download-update))))
-                  (lambda () (close-input-port input)))
-    (verify-update-artifact! candidate partial #:public-key (updater-config-public-key config))
-    (rename-file-or-directory partial destination #t)
-    destination))
+  ;; Unique sibling staging avoids competing downloads deleting one another.
+  (define partial (make-temporary-file "glaze-update-~a.partial" #f
+                                       (path-only (path->complete-path destination))))
+  (dynamic-wind
+   void
+   (lambda ()
+     (define input
+       (open-update-input (update-artifact-url artifact) 'download-update #:https-only? #t))
+     (dynamic-wind
+      void
+      (lambda ()
+        (call-with-output-file partial
+          #:exists 'truncate/replace
+          #:mode 'binary
+          (lambda (output)
+            (copy-limited! input output (min maximum (update-artifact-size artifact))
+                           'download-update #:progress progress))))
+      (lambda () (close-input-port input)))
+     (verify-update-artifact! candidate partial #:public-key (updater-config-public-key config))
+     (rename-file-or-directory partial destination #t)
+     destination)
+   (lambda ()
+     (when (file-exists? partial)
+       (delete-file partial)))))
+
+;; Managed state is immutable at the snapshot boundary. A single operation
+;; owns the instance until its terminal state has been published.
+(struct managed-updater (config manifest-url destination after-download lock snapshot candidate worker)
+  #:mutable)
+
+(define (make-managed-updater config manifest-url destination
+                              #:after-download [after-download (lambda (path candidate) path)])
+  (unless (updater-config? config)
+    (raise-argument-error 'make-managed-updater "updater-config?" config))
+  (unless (https-url? manifest-url)
+    (raise-argument-error 'make-managed-updater "HTTPS URL string" manifest-url))
+  (unless (and (procedure? destination) (procedure-arity-includes? destination 1))
+    (raise-argument-error 'make-managed-updater "procedure accepting one argument" destination))
+  (unless (and (procedure? after-download) (procedure-arity-includes? after-download 2))
+    (raise-argument-error 'make-managed-updater "procedure accepting two arguments" after-download))
+  (managed-updater config manifest-url destination after-download (make-semaphore 1)
+                   (hasheq 'phase "idle" 'percent 0 'message #f
+                           'availableVersion #f 'downloadedPath #f)
+                   #f #f))
+
+(define (managed-updater-state u)
+  (call-with-semaphore (managed-updater-lock u)
+    (lambda () (managed-updater-snapshot u))))
+
+(define (managed-publish! u . fields)
+  (set-managed-updater-snapshot!
+   u (let loop ([state (managed-updater-snapshot u)] [fields fields])
+       (if (null? fields) state
+           (loop (hash-set state (car fields) (cadr fields)) (cddr fields))))))
+
+(define (managed-busy? u)
+  (member (hash-ref (managed-updater-snapshot u) 'phase)
+          '("checking" "downloading" "installing")))
+
+(define (managed-error! u e)
+  (call-with-semaphore (managed-updater-lock u)
+    (lambda ()
+      (managed-publish! u 'phase "error" 'message (exn-message e))))
+  (raise e))
+
+;; Check and download are synchronous in this first layer: applications may
+;; run them on a worker thread and poll the immutable state. Cancellation and
+;; watchdog ownership will be added above this layer, not inside verification.
+(define (managed-updater-check! u)
+  (call-with-semaphore (managed-updater-lock u)
+    (lambda ()
+      (when (managed-busy? u)
+        (error 'managed-updater-check! "update operation already running"))
+      (set-managed-updater-candidate! u #f)
+      (managed-publish! u 'phase "checking" 'percent 0 'message #f
+                        'availableVersion #f 'downloadedPath #f)))
+  (with-handlers ([exn? (lambda (e) (managed-error! u e))])
+    (define config (managed-updater-config u))
+    (define candidate
+      (select-update config
+        (fetch-update-manifest (managed-updater-manifest-url u)
+                               (updater-config-public-key config)
+                               #:key-id (updater-config-expected-key-id config))))
+    (call-with-semaphore (managed-updater-lock u)
+      (lambda ()
+        (set-managed-updater-candidate! u candidate)
+        (managed-publish! u 'phase (if candidate "available" "up-to-date")
+                          'availableVersion
+                          (and candidate (update-manifest-version
+                                          (update-candidate-manifest candidate))))))
+    candidate))
+
+;; Reserve an operation under the lock before starting a worker, so a
+;; second caller cannot race the worker's first instruction.
+(define (managed-reserve-download! u who)
+  (when (managed-busy? u)
+    (error who "update operation already running"))
+  (define candidate (managed-updater-candidate u))
+  (unless candidate (error who "no authenticated update candidate"))
+  (managed-publish! u 'phase "downloading" 'percent 0
+                    'message #f 'downloadedPath #f)
+  candidate)
+
+(define (managed-run-download! u candidate)
+  (with-handlers ([exn:break?
+                   (lambda (e)
+                     (call-with-semaphore (managed-updater-lock u)
+                       (lambda ()
+                         (managed-publish! u 'phase "cancelled" 'message #f)))
+                     #f)]
+                  [exn? (lambda (e) (managed-error! u e))])
+    (define destination ((managed-updater-destination u) candidate))
+    (define total (update-artifact-size (update-candidate-artifact candidate)))
+    (define downloaded
+      (download-update (managed-updater-config u) candidate destination
+        #:progress
+        (lambda (n)
+          (call-with-semaphore (managed-updater-lock u)
+            (lambda ()
+              (managed-publish! u 'percent
+                                (if (zero? total) 0 (min 99 (quotient (* n 100) total)))))))))
+    ;; Do not interrupt an installation adapter after it begins committing
+    ;; changes. Cancellation is supported only during download/verification.
+    (parameterize-break #f
+      (call-with-semaphore (managed-updater-lock u)
+        (lambda () (managed-publish! u 'phase "installing")))
+      (define final-path ((managed-updater-after-download u) downloaded candidate))
+      (unless (path-string? final-path)
+        (error 'managed-updater-download! "after-download must return a path"))
+      (call-with-semaphore (managed-updater-lock u)
+        (lambda ()
+          (managed-publish! u 'phase "downloaded" 'percent 100
+                            'downloadedPath (path->string (if (path? final-path)
+                                                             final-path
+                                                             (string->path final-path))))))
+      final-path)))
+
+(define (managed-updater-download! u)
+  (define candidate
+    (call-with-semaphore (managed-updater-lock u)
+      (lambda ()
+        (define c (managed-reserve-download! u 'managed-updater-download!))
+        (set-managed-updater-worker! u #f)
+        c)))
+  (managed-run-download! u candidate))
+
+(define (managed-updater-start-download! u)
+  (call-with-semaphore (managed-updater-lock u)
+    (lambda ()
+      (define candidate (managed-reserve-download! u 'managed-updater-start-download!))
+      ;; The worker waits for the lock once before entering its work. Its
+      ;; exception handlers are installed before the caller can cancel it.
+      (define worker
+        (thread
+         (lambda ()
+           (with-handlers ([exn:break?
+                            (lambda (_)
+                              (call-with-semaphore (managed-updater-lock u)
+                                (lambda () (managed-publish! u 'phase "cancelled"))))]
+                           [exn:fail? void])
+             (call-with-semaphore (managed-updater-lock u) void)
+             (managed-run-download! u candidate)))))
+      (set-managed-updater-worker! u worker)
+      worker)))
+
+(define (managed-updater-wait u [timeout #f])
+  (define worker
+    (call-with-semaphore (managed-updater-lock u)
+      (lambda () (managed-updater-worker u))))
+  (if worker
+      (and (if timeout (sync/timeout timeout worker) (sync worker)) #t)
+      #t))
+
+(define (managed-updater-cancel! u)
+  (call-with-semaphore (managed-updater-lock u)
+    (lambda ()
+      (define worker (managed-updater-worker u))
+      (and worker
+           (equal? (hash-ref (managed-updater-snapshot u) 'phase) "downloading")
+           (begin (break-thread worker) #t)))))
 
 (define (make-install-plan candidate
                            downloaded-path
