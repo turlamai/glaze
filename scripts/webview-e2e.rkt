@@ -268,6 +268,43 @@
   (check! "appearance: page media query restores system"
           (wait-until (lambda () (equal? (webview-title wv) original-page-theme)) 10)))
 
+;; Explicit appearance must remain scoped to a window. Check the second
+;; window while changing the first; on Windows the native contract alone
+;; is currently supported, so do not claim WebView2 media-query parity.
+(when (eq? (system-type 'os) 'macosx)
+  (define other
+    (open-window (format "http://127.0.0.1:~a/theme.html" port)
+                 #:title "glaze appearance isolation"
+                 #:width 400
+                 #:height 300
+                 #:appearance 'light))
+  (dynamic-wind
+   void
+   (lambda ()
+     (check! "appearance: second window initially light"
+             (wait-until (lambda () (equal? (webview-title other) "theme light")) 10))
+     (check! "appearance: first window accepts dark"
+             (webview-set-appearance! wv 'dark))
+     (check! "appearance: first window becomes dark"
+             (wait-until (lambda () (equal? (webview-title wv) "theme dark")) 10))
+     (check! "appearance: second window remains light"
+             (and (eq? (webview-appearance other) 'light)
+                  (equal? (webview-title other) "theme light")))
+     (check! "appearance: second window accepts dark"
+             (webview-set-appearance! other 'dark))
+     (check! "appearance: second window becomes dark"
+             (wait-until (lambda () (equal? (webview-title other) "theme dark")) 10))
+     (check! "appearance: first window accepts light"
+             (webview-set-appearance! wv 'light))
+     (check! "appearance: first window becomes light"
+             (wait-until (lambda () (equal? (webview-title wv) "theme light")) 10))
+     (check! "appearance: second window remains dark"
+             (and (eq? (webview-appearance other) 'dark)
+                  (equal? (webview-title other) "theme dark"))))
+   (lambda ()
+     (webview-close other)
+     (webview-set-appearance! wv 'system))))
+
 ;; Navigation/serving policy: the loopback HTTP adapter refuses foreign
 ;; Host headers and serves loopback ones. Probed with raw TCP so the
 ;; check observes exactly what a WebView navigation would hit.
