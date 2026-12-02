@@ -293,20 +293,20 @@
 ;; Observe webview state programmatically — the point is that callers (and
 ;; agents developing Glaze apps) can assert on what the UI is showing without
 ;; a human at the screen. All degrade to #f where a backend cannot provide
-;; the value yet.
+;; the value yet or the native window has already closed.
 
 ;; Current page title once the first navigation has committed, else #f.
 (define (webview-title wv)
-  ((ref 'title) (webview-handle wv)))
+  (and (not (webview-closed? wv)) ((ref 'title) (webview-handle wv))))
 
 ;; Current page URL once the first navigation has committed, else #f.
 (define (webview-url wv)
-  ((ref 'url) (webview-handle wv)))
+  (and (not (webview-closed? wv)) ((ref 'url) (webview-handle wv))))
 
 ;; Captures the window contents to a PNG. dest defaults to a fresh temp
 ;; file. Returns the path, or #f when the backend/window cannot be captured.
 (define (webview-capture! wv [dest #f])
-  ((ref 'capture!) (webview-handle wv) dest))
+  (and (not (webview-closed? wv)) ((ref 'capture!) (webview-handle wv) dest)))
 
 ;; ---- window controls ----
 (define (webview-appearance wv)
@@ -344,7 +344,7 @@
   (list->window-state ((ref 'geometry) handle)))
 
 (define (webview-window-state wv)
-  (backend-window-state (webview-handle wv)))
+  (and (not (webview-closed? wv)) (backend-window-state (webview-handle wv))))
 
 (define (webview-set-window-state! wv state)
   (unless (window-state? state)
