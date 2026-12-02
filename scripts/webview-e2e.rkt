@@ -290,6 +290,10 @@
 (webview-close wv)
 (sleep 0.5)
 (check! "close: on-close fired" (unbox closed?))
+(check! "appearance: closed window reports closed" (webview-closed? wv))
+(let ([before (webview-appearance wv)])
+  (check! "appearance: closed window rejects change" (not (webview-set-appearance! wv 'dark)))
+  (check! "appearance: closed window retains request" (eq? (webview-appearance wv) before)))
 (check! "close: window state persisted" (window-state? (read-window-state state-path)))
 
 (stop)
