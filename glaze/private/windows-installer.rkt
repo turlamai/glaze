@@ -5,7 +5,8 @@
 ;; windows-installer-metadata; this owner only stages inputs and drives the
 ;; external toolchain.
 
-(require racket/file
+(require (prefix-in wb: waybill/packaging/msi)
+         racket/file
          racket/port
          "archive-fallback.rkt"
          "build-tools.rkt"
@@ -35,13 +36,10 @@
   (cond
     [(find-tool "wix.exe" "wix")
      (define msi-path (build-path dist (string-append app-name ".msi")))
-     (when (file-exists? msi-path)
-       (delete-file msi-path))
      ;; WiX v4: `wix build -o out.msi <wxs>`; keep compiler side-products
      ;; outside the application directory being harvested.
      (define wix-temp (make-temporary-file "glaze-installer-~a" 'directory))
      (define wxs-path (build-path wix-temp (string-append app-name ".wxs")))
-     (define temp-msi (build-path wix-temp (string-append app-name ".msi")))
      ;; The wizard's license page always needs an RTF: the configured one is
      ;; used verbatim, otherwise the repository license text renders into
      ;; RTF, and a project with neither gets a neutral notice.
@@ -79,24 +77,7 @@
       (lambda ()
         (define wix (or (find-executable-path "wix.exe" #f) (find-executable-path "wix" #f)))
         (ensure-wix-extensions! wix)
-        (if (run wix
-                 "build"
-                 "-arch"
-                 wix-arch
-                 "-ext"
-                 "WixToolset.UI.wixext"
-                 "-ext"
-                 "WixToolset.Util.wixext"
-                 "-o"
-                 (path->string temp-msi)
-                 (path->string wxs-path))
-            (begin
-              ;; The system temp directory and the project can be
-              ;; on different Windows volumes (for example C: and
-              ;; D: on GitHub runners), where rename cannot work.
-              (copy-file temp-msi msi-path #t)
-              msi-path)
-            (error 'build-app "WiX build failed; see output above")))
+        (wb:build-msi! wxs-path msi-path #:architecture wix-arch #:wix wix))
       (lambda ()
         (when (directory-exists? wix-temp)
           (delete-directory/files wix-temp))))]
@@ -127,14 +108,4 @@
 ;; The wix CLI resolves -ext references only from its local extension cache,
 ;; so the matching UI and Util extension versions are installed on demand.
 (define (ensure-wix-extensions! wix)
-  (define version-output (with-output-to-string (lambda () (run wix "--version"))))
-  (define version-match (regexp-match #px"^[0-9]+\\.[0-9]+\\.[0-9]+" version-output))
-  (define version (and version-match (car version-match)))
-  (for ([extension (in-list '("WixToolset.UI.wixext" "WixToolset.Util.wixext"))])
-    (run wix
-         "extension"
-         "add"
-         "-g"
-         (if version
-             (string-append extension "/" version)
-             extension))))
+  (wb:ensure-wix-extensions! wix #:run run))
