@@ -436,9 +436,9 @@
   (require rackunit)
   (check-true (retryable-webview-error? "CreateController failed: 0x80004004"))
   (check-true (retryable-webview-error? (exn:fail "CreateController failed: 0x80004004"
-                                                 (current-continuation-marks))))
-  (check-false (retryable-webview-error? (exn:fail "initialization timed out"
                                                   (current-continuation-marks))))
+  (check-false (retryable-webview-error? (exn:fail "initialization timed out"
+                                                   (current-continuation-marks))))
   (check-false (retryable-webview-error? #f))
   (define cache (box #f))
   (check-exn exn:fail?
