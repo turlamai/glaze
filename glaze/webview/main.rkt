@@ -286,8 +286,11 @@
 (define (webview-close wv)
   ((ref 'close) (webview-handle wv)))
 
+;; Commands on an already closed window are no-ops; never enter native code
+;; with a handle whose platform objects may have been destroyed.
 (define (webview-navigate wv url)
-  ((ref 'navigate) (webview-handle wv) url))
+  (unless (webview-closed? wv)
+    ((ref 'navigate) (webview-handle wv) url)))
 
 ;; ---- verification APIs ----
 ;; Observe webview state programmatically — the point is that callers (and
@@ -323,11 +326,14 @@
          #t)))
 
 (define (webview-set-title! wv t)
-  ((ref 'set-title!) (webview-handle wv) t))
+  (unless (webview-closed? wv)
+    ((ref 'set-title!) (webview-handle wv) t)))
 (define (webview-set-size! wv width height)
-  ((ref 'set-size!) (webview-handle wv) width height))
+  (unless (webview-closed? wv)
+    ((ref 'set-size!) (webview-handle wv) width height)))
 (define (webview-set-fullscreen! wv on?)
-  ((ref 'set-fullscreen!) (webview-handle wv) on?))
+  (unless (webview-closed? wv)
+    ((ref 'set-fullscreen!) (webview-handle wv) on?)))
 
 (define (list->window-state value)
   (match value
@@ -349,12 +355,13 @@
 (define (webview-set-window-state! wv state)
   (unless (window-state? state)
     (raise-argument-error 'webview-set-window-state! "window-state?" state))
-  ((ref 'set-geometry!) (webview-handle wv)
-                        (window-state-x state)
-                        (window-state-y state)
-                        (window-state-width state)
-                        (window-state-height state)
-                        (window-state-maximized? state)))
+  (and (not (webview-closed? wv))
+       ((ref 'set-geometry!) (webview-handle wv)
+                            (window-state-x state)
+                            (window-state-y state)
+                            (window-state-width state)
+                            (window-state-height state)
+                            (window-state-maximized? state))))
 
 (define (webview-screen-area)
   (with-handlers ([exn:fail? (lambda (_) #f)])
@@ -383,7 +390,8 @@
          (webview-set-window-state! wv normalized))))
 
 (define (webview-focus! wv)
-  ((ref 'focus!) (webview-handle wv)))
+  (unless (webview-closed? wv)
+    ((ref 'focus!) (webview-handle wv))))
 
 ;; ---- menu bar ----
 ;; Replace the app's custom menus with `menus` — a list of menu? values
@@ -391,7 +399,8 @@
 ;; with #:action thunks and optional #:accel like "Cmd+O"). Real keystroke
 ;; accelerators on macOS; display-only hints on Windows/Linux (v1).
 (define (webview-set-menu! wv menus)
-  ((ref 'set-menu!) (webview-handle wv) menus))
+  (unless (webview-closed? wv)
+    ((ref 'set-menu!) (webview-handle wv) menus)))
 
 ;; ---- multi-window ----
 
