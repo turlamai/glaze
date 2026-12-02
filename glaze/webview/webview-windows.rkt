@@ -223,13 +223,9 @@
             (define low (ptr-ref p _uint16 (add1 i)))
             (if (<= #xDC00 low #xDFFF)
                 (loop (+ i 2)
-                      (cons (integer->char (+ #x10000
-                                              (* (- u #xD800) #x400)
-                                              (- low #xDC00)))
-                            chars))
+                      (cons (integer->char (+ #x10000 (* (- u #xD800) #x400) (- low #xDC00))) chars))
                 (loop (add1 i) (cons #\uFFFD chars)))]
-           [(<= #xDC00 u #xDFFF)
-            (loop (add1 i) (cons #\uFFFD chars))]
+           [(<= #xDC00 u #xDFFF) (loop (add1 i) (cons #\uFFFD chars))]
            [else (loop (add1 i) (cons (integer->char u) chars))]))))
 
 (define (ptr->bytes p n)
@@ -329,10 +325,7 @@
 ;; Only for caller-owned strings returned through COM out parameters.
 ;; Incoming callback arguments remain borrowed and must not be freed.
 (define (take-com-wstr p)
-  (and p
-       (dynamic-wind void
-                     (lambda () (wstr->string p))
-                     (lambda () (CoTaskMemFree p)))))
+  (and p (dynamic-wind void (lambda () (wstr->string p)) (lambda () (CoTaskMemFree p)))))
 (define (com-wstr s)
   ;; CoTaskMemAlloc'd null-terminated UTF-16 copy of s.
   (define-values (out _in _status) (bytes-convert conv (string->bytes/utf-8 s)))
@@ -703,7 +696,8 @@
 
 (define (win-scheme-url args)
   (define-values (hr req) (call-with-out args 3)) ; get_Request
-  (and (= hr S_OK) req
+  (and (= hr S_OK)
+       req
        (dynamic-wind void
                      (lambda () ((cwv-getter 3) req)) ; get_Uri
                      (lambda () (release-com! req)))))
@@ -744,7 +738,9 @@
      (lambda ()
        (define-values (hr resp) (make-resp env stream 200 (wstr "OK") headers))
        (unless (and (= hr S_OK) resp)
-         (error 'win-scheme-serve! "CreateWebResourceResponse failed: 0x~x" (bitwise-and hr #xffffffff)))
+         (error 'win-scheme-serve!
+                "CreateWebResourceResponse failed: 0x~x"
+                (bitwise-and hr #xffffffff)))
        (dynamic-wind
         void
         (lambda ()
@@ -955,11 +951,11 @@
                                   ->
                                   (values r t))))
                     (add-wmr cwv wmr-handler)
-                    (native-transport-set-deliver! native-transport
-                                                   (lambda (js)
-                                                     (unless (unbox (win:webview-closed?-box wv))
-                                                       (async-channel-put (win:webview-deliver-queue wv)
-                                                                          js)))))
+                    (native-transport-set-deliver!
+                     native-transport
+                     (lambda (js)
+                       (unless (unbox (win:webview-closed?-box wv))
+                         (async-channel-put (win:webview-deliver-queue wv) js)))))
                   (define nav (cast (vtfn cwv 5) _fpointer (_fun _pointer _pointer -> _int32)))
                   (define nav-hr (nav cwv url-ptr))
                   (trace "Navigate hr=0x~x" (bitwise-and nav-hr #xffffffff))
