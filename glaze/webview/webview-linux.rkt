@@ -402,15 +402,17 @@
       (when (string? text)
         (native-transport-message-deferred! transport text)))))
 
-;; JavaScript snippets awaiting webkit_web_view_evaluate_javascript on the
-;; window's pump thread: (cons view js-string).
+;; Queue message data only; never retain a borrowed WebKit pointer in a
+;; delivery. GTK destroy may run during the preceding main-context iteration.
 (define (drain-deliveries! wv)
   (define queue (lin:webview-deliver-queue wv))
   (let loop ()
-    (define v (and queue (async-channel-try-get queue)))
-    (when v
-      (with-handlers ([exn:fail? (lambda (_) (void))])
-        (webkit_web_view_evaluate_javascript (car v) (native-delivery-js (cdr v)) -1 #f #f #f #f #f))
+    (define js (and queue (async-channel-try-get queue)))
+    (when js
+      (unless (unbox (lin:webview-closed?-box wv))
+        (with-handlers ([exn:fail? (lambda (_) (void))])
+          (webkit_web_view_evaluate_javascript
+           (lin:webview-webview wv) (native-delivery-js js) -1 #f #f #f #f #f)))
       (loop))))
 
 (define (pump-loop wv transport)
@@ -431,11 +433,13 @@
         (end-atomic))
       ;; Signal callbacks only stash GLZ1 payloads; moving them into the
       ;; dispatcher must happen after the foreign stack has unwound.
-      (when transport
-        (for ([raw (in-list (native-transport-take-deferred! transport))])
+      (when (and transport (not (unbox (lin:webview-closed?-box wv))))
+        (for ([raw (in-list (native-transport-take-deferred! transport))]
+              #:break (unbox (lin:webview-closed?-box wv)))
           (native-transport-message! transport raw)))
       (drain-deliveries! wv)
-      (unless (and gtk_window_is_maximized (gtk_window_is_maximized (lin:webview-window wv)))
+      (unless (or (unbox (lin:webview-closed?-box wv))
+                  (and gtk_window_is_maximized (gtk_window_is_maximized (lin:webview-window wv))))
         (define current (raw-geometry wv))
         (when current
           (set-box! (lin:webview-normal-geometry-box wv) current)))
@@ -605,7 +609,9 @@
              (and webkit_user_content_manager_register_script_message_handler #t))
     (native-transport-set-deliver!
      native-transport
-     (lambda (js) (async-channel-put (lin:webview-deliver-queue wv) (cons webview js)))))
+     (lambda (js)
+       (unless (unbox (lin:webview-closed?-box wv))
+         (async-channel-put (lin:webview-deliver-queue wv) js)))))
   (set-lin:webview-thread! wv (thread (lambda () (pump-loop wv native-transport))))
   wv)
 
