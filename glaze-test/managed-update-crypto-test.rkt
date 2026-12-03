@@ -13,18 +13,17 @@
    (string-append "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
                   "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")))
 (define public-key
-  (bytes->ed25519-public-key
-   (bytes-append (hex-string->bytes "302a300506032b6570032100") public)))
+  (bytes->ed25519-public-key (bytes-append (hex-string->bytes "302a300506032b6570032100") public)))
 (define private-file (make-temporary-file "glaze-update-key-~a.der"))
 (dynamic-wind
  void
  (lambda ()
-   (call-with-output-file private-file
-     #:exists 'truncate
-     #:mode 'binary
-     (lambda (out)
-       (write-bytes (bytes-append (hex-string->bytes "302e020100300506032b657004220420") seed)
-                    out)))
+   (call-with-output-file
+    private-file
+    #:exists 'truncate
+    #:mode 'binary
+    (lambda (out)
+      (write-bytes (bytes-append (hex-string->bytes "302e020100300506032b657004220420") seed) out)))
    (define private-key (read-ed25519-private-key private-file))
    (check-equal? (ed25519-sign private-key #"") expected)
    (check-true (ed25519-verify public-key #"" expected))

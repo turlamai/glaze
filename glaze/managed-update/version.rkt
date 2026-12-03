@@ -25,9 +25,7 @@
   (and (string? value)
        (let ([m (regexp-match version-rx value)])
          (and m
-              (let ([prerelease
-                     (and (list-ref m 4)
-                          (string-split (list-ref m 4) "."))])
+              (let ([prerelease (and (list-ref m 4) (string-split (list-ref m 4) "."))])
                 (and (or (not prerelease)
                          (for/and ([part (in-list prerelease)])
                            (not (and (regexp-match? #px"^[0-9]+$" part)
@@ -38,13 +36,18 @@
                            (string->number (list-ref m 3))
                            prerelease)))))))
 
-(define (version? value) (and (parse-version value) #t))
+(define (version? value)
+  (and (parse-version value) #t))
 
 (define (identifier-compare a b)
   (define an (string->number a))
   (define bn (string->number b))
   (cond
-    [(and an bn) (cond [(< an bn) -1] [(> an bn) 1] [else 0])]
+    [(and an bn)
+     (cond
+       [(< an bn) -1]
+       [(> an bn) 1]
+       [else 0])]
     [an -1]
     [bn 1]
     [(string<? a b) -1]
@@ -57,7 +60,8 @@
     [(not a) 1]
     [(not b) -1]
     [else
-     (let loop ([left a] [right b])
+     (let loop ([left a]
+                [right b])
        (cond
          [(and (null? left) (null? right)) 0]
          [(null? left) -1]
@@ -75,18 +79,24 @@
     (raise-argument-error 'version-compare "SemVer 2.0 version string" a))
   (unless bv
     (raise-argument-error 'version-compare "SemVer 2.0 version string" b))
-  (let loop ([left (take av 3)] [right (take bv 3)])
+  (let loop ([left (take av 3)]
+             [right (take bv 3)])
     (cond
       [(null? left) (prerelease-compare (list-ref av 3) (list-ref bv 3))]
       [(< (car left) (car right)) -1]
       [(> (car left) (car right)) 1]
       [else (loop (cdr left) (cdr right))])))
 
-(define (version<? a b) (= -1 (version-compare a b)))
-(define (version<=? a b) (not (= 1 (version-compare a b))))
-(define (version=? a b) (zero? (version-compare a b)))
-(define (version>=? a b) (not (= -1 (version-compare a b))))
-(define (version>? a b) (= 1 (version-compare a b)))
+(define (version<? a b)
+  (= -1 (version-compare a b)))
+(define (version<=? a b)
+  (not (= 1 (version-compare a b))))
+(define (version=? a b)
+  (zero? (version-compare a b)))
+(define (version>=? a b)
+  (not (= -1 (version-compare a b))))
+(define (version>? a b)
+  (= 1 (version-compare a b)))
 
 (define (valid-channel? value)
   (memq value '(stable beta dev)))
