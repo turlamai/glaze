@@ -588,43 +588,45 @@
     (put-bounds controller (make-RECT 0 0 (RECT-right rc) (RECT-bottom rc)))))
 
 (define wndproc-cptr
-  (function-ptr (lambda (hwnd msg w l)
-                  (cond
-                    [(= msg WM_SIZE)
-                     (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
-                     (when wv
-                       (resize-controller! wv hwnd))
-                     0]
-                    [(or (= msg WM_SETTINGCHANGE) (= msg WM_THEMECHANGED))
-                     (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
-                     (when wv
-                       (apply-titlebar-theme! hwnd (win:webview-appearance wv)))
-                     (DefWindowProcW hwnd msg w l)]
-                    [(= msg WM_COMMAND)
-                     ;; Menu bar selection: LOWORD(wParam) is the menu id.
-                     (define id (bitwise-and w #xFFFF))
-                     (define thunk (menu-action-lookup id))
-                     (when thunk
-                       (thunk))
-                     0]
-                    [(= msg WM_CLOSE)
-                     (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
-                     (cond
-                       [(and wv (not (unbox (win:webview-closed?-box wv))))
-                        (set-box! (win:webview-closed?-box wv) #t)
-                        ((win:webview-on-close wv))
-                        (teardown-controller! wv)
-                        (DestroyWindow-maybe hwnd)]
-                       [else (DefWindowProcW hwnd msg w l)])]
-                    [(= msg WM_DESTROY)
-                     (define key (cast hwnd _pointer _uintptr))
-                     (define wv (hash-ref wndprocs key #f))
-                     (when wv
-                       (set-box! (win:webview-hwnd-box wv) #f))
-                     (hash-remove! wndprocs key)
-                     0]
-                    [else (DefWindowProcW hwnd msg w l)]))
-                (_fun _pointer _uint _uintptr _intptr -> _intptr)))
+  (function-ptr
+   (lambda (hwnd msg w l)
+     (cond
+       [(= msg WM_SIZE)
+        (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
+        (when wv
+          (resize-controller! wv hwnd))
+        0]
+       [(or (= msg WM_SETTINGCHANGE) (= msg WM_THEMECHANGED))
+        (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
+        (when wv
+          (apply-titlebar-theme! hwnd (win:webview-appearance wv)))
+        (DefWindowProcW hwnd msg w l)]
+       [(= msg WM_COMMAND)
+        ;; Menu bar selection: LOWORD(wParam) is the menu id.
+        (define id (bitwise-and w #xFFFF))
+        (define thunk (menu-action-lookup id))
+        (when thunk
+          (thunk))
+        0]
+       [(= msg WM_CLOSE)
+        (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
+        (cond
+          [(and wv (not (unbox (win:webview-closed?-box wv))))
+           (set-box! (win:webview-closed?-box wv) #t)
+           (with-handlers ([exn:fail? (lambda (e)
+                                        ((current-glaze-error-reporter) e "webview:close"))])
+             (finish-close! wv))
+           0]
+          [else (DefWindowProcW hwnd msg w l)])]
+       [(= msg WM_DESTROY)
+        (define key (cast hwnd _pointer _uintptr))
+        (define wv (hash-ref wndprocs key #f))
+        (when wv
+          (set-box! (win:webview-hwnd-box wv) #f))
+        (hash-remove! wndprocs key)
+        0]
+       [else (DefWindowProcW hwnd msg w l)]))
+   (_fun _pointer _uint _uintptr _intptr -> _intptr)))
 
 ;; WM_CLOSE path needs DestroyWindow.
 (define DestroyWindow (get-ffi-obj "DestroyWindow" user32 (_fun _pointer -> _bool) (lambda () #f)))
@@ -1120,15 +1122,25 @@
   (set-win:webview-thread! wv (thread pump-loop))
   wv)
 
+;; Application callbacks must not prevent native teardown. Keep the HWND
+;; available during on-close so the public wrapper can save window geometry.
+(define (finish-close! wv)
+  (dynamic-wind void
+                (lambda () ((win:webview-on-close wv)))
+                (lambda ()
+                  (dynamic-wind void
+                                (lambda () (teardown-controller! wv))
+                                (lambda ()
+                                  (define hwnd (unbox (win:webview-hwnd-box wv)))
+                                  (when hwnd
+                                    (DestroyWindow-maybe hwnd)))))))
+
 (define (close wv)
   (unless (unbox (win:webview-closed?-box wv))
     (set-box! (win:webview-closed?-box wv) #t)
-    ((win:webview-on-close wv))
-    (teardown-controller! wv)
-    (define hwnd (unbox (win:webview-hwnd-box wv)))
-    (when hwnd
-      (DestroyWindow-maybe hwnd))
-    (sync/timeout 1 (thread-dead-evt (win:webview-thread wv)))))
+    (finish-close! wv)
+    (unless (eq? (current-thread) (win:webview-thread wv))
+      (sync/timeout 1 (thread-dead-evt (win:webview-thread wv))))))
 
 ;; Post-open Navigate against the retained ICoreWebView2 (same STA thread).
 (define (navigate wv url)
