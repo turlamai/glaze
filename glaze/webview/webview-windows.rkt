@@ -217,9 +217,16 @@
        (let loop ([i 0]
                   [chars '()])
          (define u (ptr-ref p _uint16 i))
-         (if (zero? u)
-             (list->string (reverse chars))
-             (loop (add1 i) (cons (integer->char u) chars))))))
+         (cond
+           [(zero? u) (list->string (reverse chars))]
+           [(<= #xD800 u #xDBFF)
+            (define low (ptr-ref p _uint16 (add1 i)))
+            (if (<= #xDC00 low #xDFFF)
+                (loop (+ i 2)
+                      (cons (integer->char (+ #x10000 (* (- u #xD800) #x400) (- low #xDC00))) chars))
+                (loop (add1 i) (cons #\uFFFD chars)))]
+           [(<= #xDC00 u #xDFFF) (loop (add1 i) (cons #\uFFFD chars))]
+           [else (loop (add1 i) (cons (integer->char u) chars))]))))
 
 (define (ptr->bytes p n)
   (define bs (make-bytes n))
@@ -313,6 +320,12 @@
 ;; Propget strings are COM-owned: the caller frees them with
 ;; CoTaskMemFree, so they must come from CoTaskMemAlloc (ole32, bound above).
 (define CoTaskMemAlloc (get-ffi-obj "CoTaskMemAlloc" ole32 (_fun _size -> _pointer)))
+(define CoTaskMemFree (get-ffi-obj "CoTaskMemFree" ole32 (_fun _pointer -> _void)))
+
+;; Only for caller-owned strings returned through COM out parameters.
+;; Incoming callback arguments remain borrowed and must not be freed.
+(define (take-com-wstr p)
+  (and p (dynamic-wind void (lambda () (wstr->string p)) (lambda () (CoTaskMemFree p)))))
 (define (com-wstr s)
   ;; CoTaskMemAlloc'd null-terminated UTF-16 copy of s.
   (define-values (out _in _status) (bytes-convert conv (string->bytes/utf-8 s)))
@@ -575,43 +588,45 @@
     (put-bounds controller (make-RECT 0 0 (RECT-right rc) (RECT-bottom rc)))))
 
 (define wndproc-cptr
-  (function-ptr (lambda (hwnd msg w l)
-                  (cond
-                    [(= msg WM_SIZE)
-                     (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
-                     (when wv
-                       (resize-controller! wv hwnd))
-                     0]
-                    [(or (= msg WM_SETTINGCHANGE) (= msg WM_THEMECHANGED))
-                     (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
-                     (when wv
-                       (apply-titlebar-theme! hwnd (win:webview-appearance wv)))
-                     (DefWindowProcW hwnd msg w l)]
-                    [(= msg WM_COMMAND)
-                     ;; Menu bar selection: LOWORD(wParam) is the menu id.
-                     (define id (bitwise-and w #xFFFF))
-                     (define thunk (menu-action-lookup id))
-                     (when thunk
-                       (thunk))
-                     0]
-                    [(= msg WM_CLOSE)
-                     (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
-                     (cond
-                       [(and wv (not (unbox (win:webview-closed?-box wv))))
-                        (set-box! (win:webview-closed?-box wv) #t)
-                        ((win:webview-on-close wv))
-                        (teardown-controller! wv)
-                        (DestroyWindow-maybe hwnd)]
-                       [else (DefWindowProcW hwnd msg w l)])]
-                    [(= msg WM_DESTROY)
-                     (define key (cast hwnd _pointer _uintptr))
-                     (define wv (hash-ref wndprocs key #f))
-                     (when wv
-                       (set-box! (win:webview-hwnd-box wv) #f))
-                     (hash-remove! wndprocs key)
-                     0]
-                    [else (DefWindowProcW hwnd msg w l)]))
-                (_fun _pointer _uint _uintptr _intptr -> _intptr)))
+  (function-ptr
+   (lambda (hwnd msg w l)
+     (cond
+       [(= msg WM_SIZE)
+        (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
+        (when wv
+          (resize-controller! wv hwnd))
+        0]
+       [(or (= msg WM_SETTINGCHANGE) (= msg WM_THEMECHANGED))
+        (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
+        (when wv
+          (apply-titlebar-theme! hwnd (win:webview-appearance wv)))
+        (DefWindowProcW hwnd msg w l)]
+       [(= msg WM_COMMAND)
+        ;; Menu bar selection: LOWORD(wParam) is the menu id.
+        (define id (bitwise-and w #xFFFF))
+        (define thunk (menu-action-lookup id))
+        (when thunk
+          (thunk))
+        0]
+       [(= msg WM_CLOSE)
+        (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
+        (cond
+          [(and wv (not (unbox (win:webview-closed?-box wv))))
+           (set-box! (win:webview-closed?-box wv) #t)
+           (with-handlers ([exn:fail? (lambda (e)
+                                        ((current-glaze-error-reporter) e "webview:close"))])
+             (finish-close! wv))
+           0]
+          [else (DefWindowProcW hwnd msg w l)])]
+       [(= msg WM_DESTROY)
+        (define key (cast hwnd _pointer _uintptr))
+        (define wv (hash-ref wndprocs key #f))
+        (when wv
+          (set-box! (win:webview-hwnd-box wv) #f))
+        (hash-remove! wndprocs key)
+        0]
+       [else (DefWindowProcW hwnd msg w l)]))
+   (_fun _pointer _uint _uintptr _intptr -> _intptr)))
 
 ;; WM_CLOSE path needs DestroyWindow.
 (define DestroyWindow (get-ffi-obj "DestroyWindow" user32 (_fun _pointer -> _bool) (lambda () #f)))
@@ -661,7 +676,7 @@
                    _fpointer
                    (_fun _pointer (p : (_ptr o _pointer)) -> (r : _int32) -> (values r p))))
            (define-values (hr p) (fn cwv))
-           (and (= hr S_OK) (wstr->string p))))))
+           (and (= hr S_OK) (take-com-wstr p))))))
 
 ;; ---- native transport (docs/architecture.md) ----
 ;; vtable indices verified against the official WebView2.h (Microsoft.Web.
@@ -678,18 +693,28 @@
 ;; (GLZ1 responses, event batches) are queued and posted from the window's
 ;; own pump thread via PostWebMessageAsJson.
 
+;; COM interface out parameters carry a caller-owned reference.
+(define (release-com! obj)
+  (when obj
+    (define release (cast (vtfn obj 2) _fpointer (_fun _pointer -> _uint32)))
+    (release obj))
+  (void))
+
 (define (win-scheme-url args)
   (define-values (hr req) (call-with-out args 3)) ; get_Request
-  (and (= hr S_OK) req ((cwv-getter 3) req))) ; get_Uri
+  (and (= hr S_OK)
+       req
+       (dynamic-wind void
+                     (lambda () ((cwv-getter 3) req)) ; get_Uri
+                     (lambda () (release-com! req)))))
 
 (define (win-scheme-serve! wiring args)
   (trace "scheme: enter")
   (define transport (native-wiring-transport wiring))
   (define env (native-wiring-env wiring))
   (trace "scheme: wiring ok, env=~s" (and env #t))
-  (define (respond! mime data)
+  (define (respond! mime data [status 200])
     (trace "scheme: respond mime=~a len=~a" (bytes->string/latin-1 mime) (bytes-length data))
-    (define stream (and SHCreateMemStream (SHCreateMemStream data (bytes-length data))))
     (define make-resp
       (cast (vtfn env 4)
             _fpointer
@@ -703,21 +728,36 @@
                   (r : _int32)
                   ->
                   (values r p))))
-    (define bare-mime (car (regexp-split #rx";" (bytes->string/latin-1 mime))))
     (define headers
       (wstr (apply string-append
                    "Content-Type: "
-                   bare-mime
+                   (bytes->string/latin-1 mime)
                    "\r\nX-Content-Type-Options: nosniff"
                    (for/list ([entry (in-list (native-transport-csp-headers transport))])
                      (string-append "\r\n" (car entry) ": " (cdr entry))))))
-    (define-values (hr resp) (make-resp env stream 200 (wstr "OK") headers))
-    (unless (= hr S_OK)
-      (error 'win-scheme-serve! "CreateWebResourceResponse failed: 0x~x" (bitwise-and hr #xffffffff)))
-    (define put (cast (vtfn args 5) _fpointer (_fun _pointer _pointer -> _int32)))
-    (put args resp))
+    (define stream (and SHCreateMemStream (SHCreateMemStream data (bytes-length data))))
+    (unless stream
+      (error 'win-scheme-serve! "SHCreateMemStream failed"))
+    (dynamic-wind
+     void
+     (lambda ()
+       (define-values (hr resp)
+         (make-resp env stream status (wstr (if (= status 200) "OK" "Not Found")) headers))
+       (unless (and (= hr S_OK) resp)
+         (error 'win-scheme-serve!
+                "CreateWebResourceResponse failed: 0x~x"
+                (bitwise-and hr #xffffffff)))
+       (dynamic-wind
+        void
+        (lambda ()
+          (define put (cast (vtfn args 5) _fpointer (_fun _pointer _pointer -> _int32)))
+          (define put-hr (put args resp))
+          (when (negative? put-hr)
+            (error 'win-scheme-serve! "put_Response failed: 0x~x" (bitwise-and put-hr #xffffffff))))
+        (lambda () (release-com! resp))))
+     (lambda () (release-com! stream))))
   (define (respond-status! code)
-    (respond! #"text/plain" (string->bytes/utf-8 (format "~a" code))))
+    (respond! #"text/plain; charset=utf-8" (string->bytes/utf-8 (format "~a" code)) code))
   (with-handlers ([exn:fail? (lambda (e)
                                (log "scheme: EXN ~a" (exn-message e))
                                ((current-glaze-error-reporter) e "glz1:scheme")
@@ -757,7 +797,7 @@
   (define-values (hr p) (fn args))
   (trace "message: hr=0x~x" (bitwise-and hr #xffffffff))
   (when (= hr S_OK)
-    (define text (wstr->string p))
+    (define text (take-com-wstr p))
     (when (string? text)
       (trace "message: envelope received")
       ;; WebView2 invokes this on a COM/FFI callback stack. Enqueuing via
@@ -767,24 +807,18 @@
 
 (struct native-wiring (transport env) #:transparent)
 
-;; JavaScript snippets awaiting PostWebMessageAsJson on the window's pump
-;; thread: (cons cwv-box js-string). The box indirection is safe against a
-;; late delivery after close (the box just still holds the old interface).
+;; Queue only message data, not borrowed COM pointers. Resolve the
+;; interface on the pump thread and discard deliveries after close.
 (define (drain-deliveries! wv)
   (define queue (win:webview-deliver-queue wv))
   (let loop ()
-    (define v (and queue (async-channel-try-get queue)))
-    (when v
-      ;; The queue entry carries the ICoreWebView2 pointer directly (the
-      ;; struct's cwv-box field holds the interface, not a box). WebView2's
-      ;; PostWebMessageAsJson wants the BARE JSON carrier, not the JS
-      ;; snippet; the page's message-event bridge turns it into
-      ;; __glz1Deliver.
-      (define cwv (car v))
-      (when cwv
+    (define js (and queue (async-channel-try-get queue)))
+    (when js
+      (define cwv (win:webview-cwv-box wv))
+      (when (and cwv (not (unbox (win:webview-closed?-box wv))))
         (with-handlers ([exn:fail? (lambda (e) (log "deliver: EXN ~a" (exn-message e)))])
           (define post (cast (vtfn cwv 32) _fpointer (_fun _pointer _pointer -> _int32)))
-          (define hr (post cwv (wstr (native-delivery-json (cdr v)))))
+          (define hr (post cwv (wstr (native-delivery-json js))))
           (trace "deliver: post hr=0x~x" (bitwise-and hr #xffffffff))))
       (loop))))
 
@@ -843,7 +877,7 @@
             (define close-ctrl (cast (vtfn controller 24) _fpointer (_fun _pointer -> _int32)))
             (close-ctrl controller))
           (log "late controller callback ignored during teardown")]
-         [(not (= errcode 0))
+         [(or (not (= errcode S_OK)) (not controller))
           (begin
             (log "controller callback error 0x~x" (bitwise-and errcode #xffffffff))
             (set-box! (win:webview-error-box wv)
@@ -857,7 +891,7 @@
             (addref controller)
             (set-win:webview-controller-box! wv controller)
             (define-values (hr cwv) (call-with-out controller 25)) ; get_CoreWebView2
-            (if (not (= hr S_OK))
+            (if (or (not (= hr S_OK)) (not cwv))
                 (begin
                   (log "get_CoreWebView2 failed 0x~x" (bitwise-and hr #xffffffff))
                   (set-box! (win:webview-error-box wv)
@@ -923,11 +957,11 @@
                                   ->
                                   (values r t))))
                     (add-wmr cwv wmr-handler)
-                    (native-transport-set-deliver! native-transport
-                                                   (lambda (js)
-                                                     (async-channel-put (win:webview-deliver-queue wv)
-                                                                        (cons (win:webview-cwv-box wv)
-                                                                              js)))))
+                    (native-transport-set-deliver!
+                     native-transport
+                     (lambda (js)
+                       (unless (unbox (win:webview-closed?-box wv))
+                         (async-channel-put (win:webview-deliver-queue wv) js)))))
                   (define nav (cast (vtfn cwv 5) _fpointer (_fun _pointer _pointer -> _int32)))
                   (define nav-hr (nav cwv url-ptr))
                   (trace "Navigate hr=0x~x" (bitwise-and nav-hr #xffffffff))
@@ -955,7 +989,7 @@
          [(unbox (win:webview-closed?-box wv))
           ;; Never create a controller using the destroyed parent HWND.
           (log "late environment callback ignored during teardown")]
-         [(not (= errcode S_OK))
+         [(or (not (= errcode S_OK)) (not env))
           (log "environment callback error 0x~x" (bitwise-and errcode #xffffffff))
           (set-box! (win:webview-error-box wv)
                     (exn:fail (format "open-webview: CreateEnvironment failed: 0x~x"
@@ -1078,8 +1112,9 @@
         (DispatchMessageW msg))
       ;; The same discipline as WKWebView: never invoke the blocking
       ;; transport inbox from a COM callback stack.
-      (when native-transport
-        (for ([raw (in-list (native-transport-take-deferred! native-transport))])
+      (when (and native-transport (not (unbox (win:webview-closed?-box wv))))
+        (for ([raw (in-list (native-transport-take-deferred! native-transport))]
+              #:break (unbox (win:webview-closed?-box wv)))
           (native-transport-message! native-transport raw)))
       (drain-deliveries! wv)
       (sleep 0.01)
@@ -1087,15 +1122,25 @@
   (set-win:webview-thread! wv (thread pump-loop))
   wv)
 
+;; Application callbacks must not prevent native teardown. Keep the HWND
+;; available during on-close so the public wrapper can save window geometry.
+(define (finish-close! wv)
+  (dynamic-wind void
+                (lambda () ((win:webview-on-close wv)))
+                (lambda ()
+                  (dynamic-wind void
+                                (lambda () (teardown-controller! wv))
+                                (lambda ()
+                                  (define hwnd (unbox (win:webview-hwnd-box wv)))
+                                  (when hwnd
+                                    (DestroyWindow-maybe hwnd)))))))
+
 (define (close wv)
   (unless (unbox (win:webview-closed?-box wv))
     (set-box! (win:webview-closed?-box wv) #t)
-    ((win:webview-on-close wv))
-    (teardown-controller! wv)
-    (define hwnd (unbox (win:webview-hwnd-box wv)))
-    (when hwnd
-      (DestroyWindow-maybe hwnd))
-    (sync/timeout 1 (thread-dead-evt (win:webview-thread wv)))))
+    (finish-close! wv)
+    (unless (eq? (current-thread) (win:webview-thread wv))
+      (sync/timeout 1 (thread-dead-evt (win:webview-thread wv))))))
 
 ;; Post-open Navigate against the retained ICoreWebView2 (same STA thread).
 (define (navigate wv url)

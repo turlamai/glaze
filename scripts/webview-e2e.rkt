@@ -268,6 +268,43 @@
   (check! "appearance: page media query restores system"
           (wait-until (lambda () (equal? (webview-title wv) original-page-theme)) 10)))
 
+;; Explicit appearance must remain scoped to a window. Check the second
+;; window while changing the first; on Windows the native contract alone
+;; is currently supported, so do not claim WebView2 media-query parity.
+(when (eq? (system-type 'os) 'macosx)
+  (define other
+    (open-window (format "http://127.0.0.1:~a/theme.html" port)
+                 #:title "glaze appearance isolation"
+                 #:width 400
+                 #:height 300
+                 #:appearance 'light))
+  (dynamic-wind
+   void
+   (lambda ()
+     (check! "appearance: second window initially light"
+             (wait-until (lambda () (equal? (webview-title other) "theme light")) 10))
+     (check! "appearance: first window accepts dark"
+             (webview-set-appearance! wv 'dark))
+     (check! "appearance: first window becomes dark"
+             (wait-until (lambda () (equal? (webview-title wv) "theme dark")) 10))
+     (check! "appearance: second window remains light"
+             (and (eq? (webview-appearance other) 'light)
+                  (equal? (webview-title other) "theme light")))
+     (check! "appearance: second window accepts dark"
+             (webview-set-appearance! other 'dark))
+     (check! "appearance: second window becomes dark"
+             (wait-until (lambda () (equal? (webview-title other) "theme dark")) 10))
+     (check! "appearance: first window accepts light"
+             (webview-set-appearance! wv 'light))
+     (check! "appearance: first window becomes light"
+             (wait-until (lambda () (equal? (webview-title wv) "theme light")) 10))
+     (check! "appearance: second window remains dark"
+             (and (eq? (webview-appearance other) 'dark)
+                  (equal? (webview-title other) "theme dark"))))
+   (lambda ()
+     (webview-close other)
+     (webview-set-appearance! wv 'system))))
+
 ;; Navigation/serving policy: the loopback HTTP adapter refuses foreign
 ;; Host headers and serves loopback ones. Probed with raw TCP so the
 ;; check observes exactly what a WebView navigation would hit.
@@ -290,6 +327,10 @@
 (webview-close wv)
 (sleep 0.5)
 (check! "close: on-close fired" (unbox closed?))
+(check! "appearance: closed window reports closed" (webview-closed? wv))
+(let ([before (webview-appearance wv)])
+  (check! "appearance: closed window rejects change" (not (webview-set-appearance! wv 'dark)))
+  (check! "appearance: closed window retains request" (eq? (webview-appearance wv) before)))
 (check! "close: window state persisted" (window-state? (read-window-state state-path)))
 
 (stop)
@@ -330,6 +371,11 @@
    "chain = chain.then(function () {"
    "  return glaze.invoke('api/typed-echo', { word: 'ok' })"
    "    .then(function (v) { rec('typed-ok', v && v.word === 'ok'); });"
+   "});"
+   "chain = chain.then(function () {"
+   "  var word = '中文 café ' + String.fromCodePoint(0x1F680, 0x2000B);"
+   "  return glaze.invoke('api/typed-echo', { word: word })"
+   "    .then(function (v) { rec('unicode', v && v.word === word); });"
    "});"
    "chain = chain.then(function () {"
    "  return glaze.invoke('api/typed-echo', { word: 123 })"
@@ -457,7 +503,7 @@
                (and (webview? ntw) (webview-last-error)))))
 (check! "hello: GLZ1 hello reports the command surface" (and conf-done? #t))
 (define results (unbox conf-results))
-(for ([step (in-list '(hello ping typed-ok typed-bad burst stream cancel events))])
+(for ([step (in-list '(hello ping typed-ok unicode typed-bad burst stream cancel events))])
   (define r (and (hash? results) (hash-ref results step #f)))
   (check! (format "~a: page reports pass" step) (and (hash? r) (equal? (hash-ref r 'ok #f) #t)))
   (define detail (and (hash? r) (hash-ref r 'detail #f)))
@@ -487,6 +533,10 @@
 (sleep 0.5)
 (check! "close: native window on-close fired" (unbox nt-closed?))
 (check! "close: closed? reports closed" (webview-closed? ntw))
+(check! "close: title unavailable" (not (webview-title ntw)))
+(check! "close: URL unavailable" (not (webview-url ntw)))
+(check! "close: capture unavailable" (not (webview-capture! ntw)))
+(check! "close: geometry unavailable" (not (webview-window-state ntw)))
 (define sd1-thread (thread (lambda () (native-transport-shutdown! nt))))
 (check! "teardown: shutdown returns promptly" (sync/timeout 10 sd1-thread))
 (define stats-after-shutdown (native-transport-stats nt))

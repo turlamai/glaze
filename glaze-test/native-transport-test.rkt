@@ -645,3 +645,23 @@
                                 '(("Content-Security-Policy" . "script-src 'none'")
                                   ("Content-Security-Policy-Report-Only" . "default-src 'self'"))))
                 (lambda () (native-transport-shutdown! transport))))
+
+;; Keep the transport alive after shutdown: it must not keep the host callback
+;; alive, and a late registration cannot resurrect the host reference.
+(test-case "stopped transport releases host callbacks"
+  (define transport (start-native-transport #:api '()))
+  (define (register-host!)
+    (define host (box 'host))
+    (define weak (make-weak-box host))
+    (native-transport-set-deliver! transport (lambda (_delivery) (unbox host)))
+    weak)
+  (define before (register-host!))
+  (collect-garbage)
+  (check-not-false (weak-box-value before))
+  (native-transport-shutdown! transport)
+  (define after (register-host!))
+  (collect-garbage)
+  (collect-garbage)
+  (check-false (weak-box-value before))
+  (check-false (weak-box-value after))
+  (native-transport-shutdown! transport))
