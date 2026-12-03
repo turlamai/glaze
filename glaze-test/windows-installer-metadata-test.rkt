@@ -183,3 +183,14 @@
   (check-true (regexp-match? #rx"tell disk \"Smoke \\\\\"App\\\\\"\""
                              (dmg-style-applescript "Smoke \"App\"" "Smoke.app"))
               "quotes in display names must be AppleScript-escaped"))
+
+(test-case "Waybill NSIS output override changes only the installer output line"
+  (define dist (string->path "C:/dist"))
+  (define legacy (windows-nsis "Demo" dist "1.2.3" "Acme" "com.acme.demo"))
+  (define delegated
+    (windows-nsis "Demo" dist "1.2.3" "Acme" "com.acme.demo"
+                  #:waybill-output? #t))
+  (check-true (string-contains? delegated "OutFile \"${WAYBILL_OUTPUT}\""))
+  (check-false (string-contains? legacy "${WAYBILL_OUTPUT}"))
+  (check-equal? (regexp-replace #rx"OutFile [^\n]*" legacy "OutFile")
+                (regexp-replace #rx"OutFile [^\n]*" delegated "OutFile")))
