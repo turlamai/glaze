@@ -5,7 +5,8 @@
 ;; Platform-specific elevation and process replacement stay in adapters;
 ;; the security-sensitive selection, verification, and rollback live here.
 
-(require (only-in waybill verify-artifact! download-artifact!)
+(require (only-in waybill/manifest/envelope write-signed-envelope verify-signed-envelope)
+         (only-in waybill verify-artifact! download-artifact!)
          json
          net/base64
          net/http-client
@@ -350,15 +351,13 @@
   (unless (and (string? key-id) (non-empty-string? key-id))
     (raise-argument-error 'write-signed-update-manifest "non-empty string?" key-id))
   (define payload (update-manifest->payload-bytes manifest))
-  (define signature (sign-bytes payload #:private-key private-key #:password password))
-  (write-json (hasheq 'schema
-                      update-manifest-schema-version
-                      'payload
-                      (bytes->base64-string payload)
-                      'signature
-                      (hasheq 'algorithm "ed25519" 'key_id key-id 'value signature))
-              output)
-  (newline output))
+  (write-signed-envelope
+   payload key-id
+   (lambda (bytes)
+     (base64-decode
+      (string->bytes/utf-8
+       (sign-bytes bytes #:private-key private-key #:password password))))
+   output))
 
 (define (read-signed-update-wrapper input)
   (define value (read-json input))
@@ -392,17 +391,21 @@
   (values (payload-bytes->update-manifest payload) payload key-id signature))
 
 (define (verify-signed-update-manifest input public-key #:key-id [expected-key-id #f])
-  (define-values (payload key-id signature) (read-signed-update-wrapper input))
-  (when (and expected-key-id (not (string=? expected-key-id key-id)))
-    (raise-arguments-error 'verify-signed-update-manifest
-                           "manifest was signed by an unexpected key"
-                           "expected"
-                           expected-key-id
-                           "actual"
-                           key-id))
-  (unless (verify-bytes payload #:public-key public-key #:signature signature)
-    (error 'verify-signed-update-manifest "Ed25519 manifest signature verification failed"))
-  (payload-bytes->update-manifest payload))
+  (verify-signed-envelope
+   input
+   (lambda (key-id)
+     (when (and expected-key-id (not (string=? expected-key-id key-id)))
+       (raise-arguments-error 'verify-signed-update-manifest
+                              "manifest was signed by an unexpected key"
+                              "expected" expected-key-id
+                              "actual" key-id))
+     public-key)
+   (lambda (key payload signature)
+     (verify-bytes payload
+                   #:public-key key
+                   #:signature (bytes->base64-string signature)))
+   payload-bytes->update-manifest))
+
 
 ;; --------------------------------------------------------------------------
 ;; Selection, bounded download, verification, and rollback orchestration
