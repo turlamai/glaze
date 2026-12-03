@@ -5,7 +5,8 @@
 ;; (branded drag-to-install layout, create-dmg, plain hdiutil, or the archive
 ;; fallback).
 
-(require racket/file
+(require (only-in waybill/packaging/dmg build-dmg!)
+         racket/file
          racket/list
          racket/system
          racket/path
@@ -119,33 +120,11 @@
                (path->string bundle))
           dmg-path)]
     [(find-tool "hdiutil")
-     (define staging (make-temporary-file "glaze-dmg-~a" 'directory))
-     (define rw-image #f)
-     (dynamic-wind void
-                   (lambda ()
-                     (stage-dmg-root bundle staging app-name)
-                     (define-values (rw mount)
-                       (make-rw-image! (find-executable-path "hdiutil" #f) staging volume-name))
-                     (set! rw-image rw)
-                     (unless (run (find-executable-path "hdiutil" #f) "detach" mount)
-                       (error 'build-app "hdiutil detach failed"))
-                     (when (file-exists? dmg-path)
-                       (delete-file dmg-path))
-                     (and (run (find-executable-path "hdiutil" #f)
-                               "convert"
-                               (path->string rw)
-                               "-format"
-                               "UDZO"
-                               "-ov"
-                               "-o"
-                               (path->string dmg-path))
-                          dmg-path))
-                   (lambda ()
-                     (when rw-image
-                       (with-handlers ([exn:fail? void])
-                         (delete-file rw-image)))
-                     (when (directory-exists? staging)
-                       (delete-directory/files staging))))]
+     (build-dmg! bundle
+                 dmg-path
+                 #:volume-name volume-name
+                 #:strategy 'sized
+                 #:hdiutil (find-executable-path "hdiutil" #f))]
     [else
      (display "[glaze] No macOS dmg toolchain found (create-dmg / hdiutil); " (current-error-port))
      (displayln "producing a .zip instead." (current-error-port))
