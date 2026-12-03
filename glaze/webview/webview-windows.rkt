@@ -1364,7 +1364,7 @@
          (if (menu-item-accel e)
              (format "~a\t~a" (menu-item-label e) (menu-item-accel e))
              (menu-item-label e)))
-       (AppendMenuW hmenu MF_STRING id (wstr label))]))
+       (call-with-wstr label (lambda (p) (AppendMenuW hmenu MF_STRING id p)))]))
   hmenu)
 
 (define (set-menu! wv menus)
@@ -1376,7 +1376,8 @@
     (unless (menu? m)
       (error 'set-menu! "expected a menu? value, got: ~a" m))
     (define hsub (win-build-menu! m))
-    (AppendMenuW menubar MF_POPUP (cast hsub _pointer _uintptr) (wstr (menu-title m))))
+    (call-with-wstr (menu-title m)
+                    (lambda (p) (AppendMenuW menubar MF_POPUP (cast hsub _pointer _uintptr) p))))
   (unless (and (SetMenuW hwnd menubar) (DrawMenuBar hwnd))
     (error 'set-menu! "SetMenu failed"))
   (void))
