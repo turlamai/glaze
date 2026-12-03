@@ -223,9 +223,13 @@ WXEOF
 ;; NSIS supports silent installation via /S. The ARP keys below make install,
 ;; upgrade, and uninstall detection work for winget and Windows Settings.
 (define (nsis-escape value)
-  (string-replace (string-replace value "$" "$$") "\"" "$\\\""))
+  (string-replace (string-replace value "$" "$") "\"" "$\\\""))
 
-(define (windows-nsis app-name dist-dir version publisher identifier
+(define (windows-nsis app-name
+                      dist-dir
+                      version
+                      publisher
+                      identifier
                       #:waybill-output? [waybill-output? #f])
   (format
    #<<NSI
