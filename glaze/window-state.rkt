@@ -65,7 +65,7 @@
                                (lambda (input)
                                  (define value (read-json input))
                                  (and (eof-object? (read-json input))
-                                      (jsexpr->window-state value))))))))
+                                      (jsexpr->window-state value)))))))
 
 (define (write-window-state! path state)
   (unless (window-state? state)
