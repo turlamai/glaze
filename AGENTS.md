@@ -24,7 +24,9 @@ Glaze 与 Rivet 共享传输中立的契约包 `keel`。家族包只经 catalog 
 
 ## 项目定位
 
-Glaze 是一个 **Tauri-like framework for Racket**：
+Glaze 是一个永久只面向桌面端的 **Tauri-like framework for Racket**。禁止引入移动端构建目标、移动运行时适配器或仅为兼容移动端而设的抽象。架构边界见 [架构说明](docs/architecture.md#product-and-trust-boundary)。
+
+桌面运行模型如下：
 
 - Racket 写业务逻辑与本地 API；
 - HTML/CSS/JS 写现代 UI；
