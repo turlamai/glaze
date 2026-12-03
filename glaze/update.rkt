@@ -499,7 +499,7 @@
                        #:validate (lambda (file)
                                     (verify-artifact-signature! artifact file public-key))))))
 
-(define (download-update config candidate destination)
+(define (download-update config candidate destination #:trusted-ca-file [trusted-ca-file #f])
   (define artifact (update-candidate-artifact candidate))
   (define maximum (updater-config-maximum-download-bytes config))
   (unless (https-url? (update-artifact-url artifact))
@@ -514,6 +514,7 @@
       #:size (update-artifact-size artifact)
       #:sha256 (update-artifact-sha256 artifact)
       #:maximum-bytes maximum
+      #:trusted-ca-file trusted-ca-file
       #:validate (lambda (file)
                    (verify-artifact-signature! artifact file (updater-config-public-key config)))))))
 
