@@ -107,10 +107,10 @@
 (define (native-origin-url url)
   (define path
     (cond
-      [(regexp-match #rx"^glaze://app/?(.*)" (or url ""))
+      [(regexp-match #px"^glaze://app(?:/|$)(.*)$" (or url ""))
        =>
        (lambda (m) (second m))]
-      [(regexp-match #rx"^https?://glaze[.]localhost/?(.*)" (or url ""))
+      [(regexp-match #px"^https?://glaze[.]localhost(?:/|$)(.*)$" (or url ""))
        =>
        (lambda (m) (second m))]
       [else ""]))
