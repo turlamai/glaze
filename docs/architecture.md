@@ -6,6 +6,8 @@
 
 A Glaze application keeps business logic and privileged capabilities in Racket while rendering its interface with HTML, CSS, and JavaScript inside the operating system WebView. Windows uses WebView2, macOS uses WKWebView, and Linux uses WebKitGTK.
 
+Glaze targets Windows, macOS, and Linux desktops for the lifetime of the framework. Mobile targets, mobile runtime adapters, and abstractions solely for mobile compatibility are outside this boundary. Native host extensions serve desktop windowing and system integration while the application UI stays in the system WebView.
+
 The approved production shape is `run-app #:transport 'native`. Frontend resources come from a controlled application origin and commands travel through the GLZ1 message handler. The page does not receive a loopback TCP port or an API token. Each window owns a transport identity and capability authority. During the 0.x compatibility window, `run-app` still defaults to `http`; packaged products must opt into native transport until the 1.0 gate changes that default. HTTP/SSE remains valuable for hot reload, curl, isolated tests, and migration, but it is not the long-term packaged security boundary.
 
 ![Glaze architecture](glaze-architecture.svg)

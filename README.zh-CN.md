@@ -10,7 +10,7 @@
 
 ## 使用入口
 
-需要 Racket 后端与共享 HTML/CSS/JS 界面，并运行于系统原生 WebView 时选择 Glaze。必须使用真实桌面窗口，不提供外部浏览器回退；产品数据、权限和服务政策归应用。
+需要 Racket 后端与共享 HTML/CSS/JS 界面，并运行于系统原生 WebView 时选择 Glaze。Glaze 永久只面向桌面端。应用必须使用真实桌面窗口，不提供外部浏览器回退；产品数据、权限和服务政策归应用。
 
 双语主页见 [glaze.jrtx.site](https://glaze.jrtx.site/)。
 
