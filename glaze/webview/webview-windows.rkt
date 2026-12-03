@@ -818,7 +818,14 @@
       (when (and cwv (not (unbox (win:webview-closed?-box wv))))
         (with-handlers ([exn:fail? (lambda (e) (log "deliver: EXN ~a" (exn-message e)))])
           (define post (cast (vtfn cwv 32) _fpointer (_fun _pointer _pointer -> _int32)))
-          (define hr (post cwv (wstr (native-delivery-json js))))
+          ;; PostWebMessageAsJson consumes a borrowed input string.
+          ;; Keep it alive for the synchronous COM call, then free it
+          ;; even if the call raises.
+          (define payload (wstr (native-delivery-json js)))
+          (define hr
+            (dynamic-wind void
+                          (lambda () (post cwv payload))
+                          (lambda () (free payload))))
           (trace "deliver: post hr=0x~x" (bitwise-and hr #xffffffff))))
       (loop))))
 
