@@ -181,9 +181,47 @@
   (check! "menu: replacement dispatches new callback only" (and (= old-count 1) (= new-count 1)))
   (send-menu! 1 1)
   (check! "menu: non-menu notification ignored" (= new-count 1))
+  ;; Fail after building one valid submenu: the previous installed menu
+  ;; must survive, rather than dispatching a partially built replacement.
+  (define rejected?
+    (with-handlers ([exn:fail? (lambda (_) #t)])
+      (webview-set-menu!
+       wv (list (make-menu "Partial" (list (make-menu-item "Action"))) 'invalid-menu))
+      #f))
+  (check! "menu: invalid replacement rejected" rejected?)
+  (send-menu! 1)
+  (check! "menu: failed replacement preserves previous callback" (= new-count 2))
+  (define other
+    (open-window (format "http://127.0.0.1:~a/p2.html" port)
+                 #:title "glaze menu isolation"
+                 #:width 400
+                 #:height 300))
+  (if (not (webview? other))
+      (check! "menu: second window opens" #f)
+      (dynamic-wind
+       void
+       (lambda ()
+         (define other-count 0)
+         (define other-hwnd
+           ((dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd)
+            (webview-handle other)))
+         (webview-set-menu!
+          other (list (make-menu "Other"
+                                 (list (make-menu-item "Action"
+                                                       #:action (lambda () (set! other-count (add1 other-count))))))))
+         (SendMessageW other-hwnd #x0111 1 0)
+         (check! "menu: second window dispatches its own ID 1" (and (= other-count 1) (= new-count 2)))
+         (send-menu! 1)
+         (check! "menu: first window retains independent ID 1" (and (= other-count 1) (= new-count 3)))
+         (webview-set-menu! other '())
+         (SendMessageW other-hwnd #x0111 1 0)
+         (send-menu! 1)
+         (check! "menu: second window removal leaves first intact" (and (= other-count 1) (= new-count 4))))
+       (lambda () (webview-close other))))
+  (define before-removal new-count)
   (webview-set-menu! wv '())
   (send-menu! 1)
-  (check! "menu: removed callback no longer dispatches" (= new-count 1)))
+  (check! "menu: removed callback no longer dispatches" (= new-count before-removal)))
 
 ;; Exercise the appearance request contract independently of page styling.
 (check! "appearance: defaults to system" (eq? (webview-appearance wv) 'system))
