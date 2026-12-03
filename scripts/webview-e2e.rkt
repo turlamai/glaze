@@ -332,6 +332,16 @@
   (check! "appearance: closed window rejects change" (not (webview-set-appearance! wv 'dark)))
   (check! "appearance: closed window retains request" (eq? (webview-appearance wv) before)))
 (check! "close: window state persisted" (window-state? (read-window-state state-path)))
+;; Retained public handles must not invoke native setters after teardown.
+(check! "close: commands are safe no-ops"
+        (with-handlers ([exn:fail? (lambda (_) #f)])
+          (webview-navigate wv (format "http://127.0.0.1:~a/" port))
+          (webview-set-title! wv "closed")
+          (webview-set-size! wv 640 480)
+          (webview-set-fullscreen! wv #t)
+          (webview-focus! wv)
+          (webview-set-menu! wv '())
+          (not (webview-set-window-state! wv (read-window-state state-path)))))
 
 (stop)
 (delete-directory/files dir)
