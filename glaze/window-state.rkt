@@ -19,7 +19,10 @@
 
 (define (safe-component value)
   (define cleaned (regexp-replace* #px"[^0-9A-Za-z._-]+" (format "~a" value) "-"))
-  (if (non-empty-string? cleaned) cleaned "app"))
+  (if (and (non-empty-string? cleaned)
+           (not (member cleaned '("." ".."))))
+      cleaned
+      "app"))
 
 ;; Linux packaged launchers pin pref-dir inside the read-only install
 ;; payload (glaze#131); window-state-root prefers the XDG config root there
