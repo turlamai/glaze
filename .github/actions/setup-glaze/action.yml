@@ -21,6 +21,12 @@ runs:
         version: ${{ inputs.racket-version }}
         architecture: ${{ inputs.racket-architecture }}
 
+    # Pin the tested integration baseline until Waybill's catalog release
+    # advertises the required API version.
+    - name: Install Waybill integration baseline
+      shell: bash
+      run: raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#19cb4abdc57cce7c4a0ad794b92d7a828e119558"
+
     - name: Install Glaze package
       shell: bash
       run: raco pkg install --auto --no-docs --link "$GITHUB_WORKSPACE"
