@@ -54,6 +54,7 @@
          glaze/native-transport
          glaze/server
          (only-in glaze/types GString)
+         (only-in glaze/tray/tray-protocol make-menu make-menu-item)
          glaze/webview/main)
 
 ;; stderr logging so the run leaves evidence in CI logs.
@@ -158,6 +159,31 @@
 (when (eq? (system-type 'os) 'windows)
   (check! "window icon: window class carries the executable's icon"
           (windows-window-class-has-icon? wv)))
+
+;; Windows menu commands must dispatch only to the installed callback table.
+(when (eq? (system-type 'os) 'windows)
+  (define user32 (ffi-lib "user32"))
+  (define SendMessageW
+    (get-ffi-obj "SendMessageW" user32 (_fun _pointer _uint _uintptr _intptr -> _intptr)))
+  (define hwnd
+    ((dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd) (webview-handle wv)))
+  (define old-count 0)
+  (define new-count 0)
+  (define (send-menu! id [notification 0])
+    (SendMessageW hwnd #x0111 (bitwise-ior id (arithmetic-shift notification 16)) 0))
+  (webview-set-menu!
+   wv (list (make-menu "Old" (list (make-menu-item "Action" #:action (lambda () (set! old-count (add1 old-count))))))))
+  (send-menu! 1)
+  (check! "menu: installed callback dispatches" (= old-count 1))
+  (webview-set-menu!
+   wv (list (make-menu "New" (list (make-menu-item "Action" #:action (lambda () (set! new-count (add1 new-count))))))))
+  (send-menu! 1)
+  (check! "menu: replacement dispatches new callback only" (and (= old-count 1) (= new-count 1)))
+  (send-menu! 1 1)
+  (check! "menu: non-menu notification ignored" (= new-count 1))
+  (webview-set-menu! wv '())
+  (send-menu! 1)
+  (check! "menu: removed callback no longer dispatches" (= new-count 1)))
 
 ;; Exercise the appearance request contract independently of page styling.
 (check! "appearance: defaults to system" (eq? (webview-appearance wv) 'system))
