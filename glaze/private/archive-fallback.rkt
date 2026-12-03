@@ -33,7 +33,10 @@
                           (path->string archive-path)))
              archive-path)]
        [(find-executable-path "zip" #f)
-        (build-archive! dist-abs archive-path #:format 'zip #:layout 'directory
+        (build-archive! dist-abs
+                        archive-path
+                        #:format 'zip
+                        #:layout 'directory
                         #:zip (find-executable-path "zip" #f))]
        [else
         (displayln "[glaze] No zip tool found; skipping archive." (current-error-port))
@@ -49,7 +52,10 @@
                      (path->string (file-name-from-path archive-path))
                      base))
               archive-path)
-         (build-archive! dist-abs archive-path #:format 'tar.gz #:layout 'directory
+         (build-archive! dist-abs
+                         archive-path
+                         #:format 'tar.gz
+                         #:layout 'directory
                          #:tar (find-executable-path "tar" #f)))]
     [else
      (displayln "[glaze] No archive tool found; skipping." (current-error-port))
