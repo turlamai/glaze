@@ -872,10 +872,8 @@
   ;; (the reason Tauri uses http://tauri.localhost on Windows), so the page
   ;; loads from http://glaze.localhost/ and the resource filter intercepts
   ;; it before any network access.
-  (define url-ptr
-    (wstr (if native-transport
-              (native-origin-url url)
-              url)))
+  (define initial-url
+    (if native-transport (native-origin-url url) url))
   (define ctrl-handler
     (make-com-handler
      IID-CtrlHandler
@@ -978,7 +976,7 @@
                        (unless (unbox (win:webview-closed?-box wv))
                          (async-channel-put (win:webview-deliver-queue wv) js)))))
                   (define nav (cast (vtfn cwv 5) _fpointer (_fun _pointer _pointer -> _int32)))
-                  (define nav-hr (nav cwv url-ptr))
+                  (define nav-hr (call-with-wstr initial-url (lambda (p) (nav cwv p))))
                   (trace "Navigate hr=0x~x" (bitwise-and nav-hr #xffffffff))
                   (cond
                     [(negative? nav-hr)
