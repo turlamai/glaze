@@ -85,17 +85,18 @@
     [(find-tool "makensis")
      (define nsis-path (make-temporary-file "glaze-installer-~a.nsi"))
      (define setup-exe (build-path dist (string-append app-name "-setup.exe")))
-     (dynamic-wind (lambda ()
-                     (call-with-output-file
-                      nsis-path
-                      (lambda (out)
-                        (display (windows-nsis app-name dist version publisher identifier #:waybill-output? #t) out))
-                      #:exists 'replace))
-                   (lambda ()
-                     (build-nsis! nsis-path setup-exe #:makensis (find-executable-path "makensis" #f)))
-                   (lambda ()
-                     (when (file-exists? nsis-path)
-                       (delete-file nsis-path))))]
+     (dynamic-wind
+      (lambda ()
+        (call-with-output-file
+         nsis-path
+         (lambda (out)
+           (display (windows-nsis app-name dist version publisher identifier #:waybill-output? #t)
+                    out))
+         #:exists 'replace))
+      (lambda () (build-nsis! nsis-path setup-exe #:makensis (find-executable-path "makensis" #f)))
+      (lambda ()
+        (when (file-exists? nsis-path)
+          (delete-file nsis-path))))]
     [else
      (display "[glaze] No Windows installer toolchain found (wix / makensis); " (current-error-port))
      (displayln "producing a .zip instead. Install WiX Toolset or NSIS for a real installer."
