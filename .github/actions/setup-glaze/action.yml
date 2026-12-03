@@ -25,7 +25,7 @@ runs:
     # advertises the required API version.
     - name: Install Waybill integration baseline
       shell: bash
-      run: raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#b298ed9f08ba589bc3b44f651e8e39b58fb9ac0a"
+      run: raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#984e0b453c9edb59d72460f724c9239241b92cfe"
 
     - name: Install Glaze package
       shell: bash
