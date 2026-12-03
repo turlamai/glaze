@@ -209,6 +209,12 @@
   (ptr-set! p _uint16 (quotient n 2) 0)
   p)
 
+;; Temporary borrowed UTF-16 input for synchronous native calls.
+;; Keep raw allocation ownership distinct from COM-owned return strings.
+(define (call-with-wstr s proc)
+  (define p (wstr s))
+  (dynamic-wind void (lambda () (proc p)) (lambda () (free p))))
+
 ;; NOTE: bytes-open-converter is one-directional; converting UTF-16 back
 ;; with a UTF-8->UTF-16 converter silently produces garbage ("E\0\0\0...").
 ;; Walk the UTF-16 units directly instead.
@@ -729,12 +735,12 @@
                   ->
                   (values r p))))
     (define headers
-      (wstr (apply string-append
-                   "Content-Type: "
-                   (bytes->string/latin-1 mime)
-                   "\r\nX-Content-Type-Options: nosniff"
-                   (for/list ([entry (in-list (native-transport-csp-headers transport))])
-                     (string-append "\r\n" (car entry) ": " (cdr entry))))))
+      (apply string-append
+             "Content-Type: "
+             (bytes->string/latin-1 mime)
+             "\r\nX-Content-Type-Options: nosniff"
+             (for/list ([entry (in-list (native-transport-csp-headers transport))])
+               (string-append "\r\n" (car entry) ": " (cdr entry)))))
     (define stream (and SHCreateMemStream (SHCreateMemStream data (bytes-length data))))
     (unless stream
       (error 'win-scheme-serve! "SHCreateMemStream failed"))
@@ -742,7 +748,12 @@
      void
      (lambda ()
        (define-values (hr resp)
-         (make-resp env stream status (wstr (if (= status 200) "OK" "Not Found")) headers))
+         (call-with-wstr
+          headers
+          (lambda (headers-ptr)
+            (call-with-wstr (if (= status 200) "OK" "Not Found")
+                            (lambda (reason-ptr)
+                              (make-resp env stream status reason-ptr headers-ptr))))))
        (unless (and (= hr S_OK) resp)
          (error 'win-scheme-serve!
                 "CreateWebResourceResponse failed: 0x~x"
@@ -821,11 +832,8 @@
           ;; PostWebMessageAsJson consumes a borrowed input string.
           ;; Keep it alive for the synchronous COM call, then free it
           ;; even if the call raises.
-          (define payload (wstr (native-delivery-json js)))
           (define hr
-            (dynamic-wind void
-                          (lambda () (post cwv payload))
-                          (lambda () (free payload))))
+            (call-with-wstr (native-delivery-json js) (lambda (payload) (post cwv payload))))
           (trace "deliver: post hr=0x~x" (bitwise-and hr #xffffffff))))
       (loop))))
 
@@ -1155,7 +1163,7 @@
   (define cwv (win:webview-cwv-box wv))
   (when cwv
     (define nav (cast (vtfn cwv 5) _fpointer (_fun _pointer _pointer -> _int32)))
-    (nav cwv (wstr url))))
+    (call-with-wstr url (lambda (p) (nav cwv p)))))
 
 ;; Verification APIs: synchronous getters against the retained interface.
 (define title (lambda (wv) ((cwv-getter 48) (win:webview-cwv-box wv)))) ; get_DocumentTitle
@@ -1233,7 +1241,7 @@
 
 (define (set-title! wv t)
   (define hwnd (unbox (win:webview-hwnd-box wv)))
-  (and hwnd SetWindowTextW (SetWindowTextW hwnd (wstr t))))
+  (and hwnd SetWindowTextW (call-with-wstr t (lambda (p) (SetWindowTextW hwnd p)))))
 
 (define (set-size! wv width height)
   (define hwnd (unbox (win:webview-hwnd-box wv)))
