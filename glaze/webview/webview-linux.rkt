@@ -298,6 +298,8 @@
   (not (unsupported-reason)))
 
 ;; window-pointer -> on-close thunk registry (GTK "destroy" callback side).
+;; Consume the callback once, before calling application code, so a closed
+;; window does not retain its transport or user closure through this table.
 (define close-callbacks (make-hasheq))
 (define callbacks-sema (make-semaphore 1))
 ;; Callback function pointers must outlive the connection.
@@ -305,9 +307,13 @@
 
 (define (connect-on-close! window on-close)
   (define (on-destroy widget data)
+    (define key (cast widget _pointer _uintptr))
     (define proc
       (call-with-semaphore callbacks-sema
-                           (lambda () (hash-ref close-callbacks (cast widget _pointer _uintptr) #f))))
+                           (lambda ()
+                             (define callback (hash-ref close-callbacks key #f))
+                             (hash-remove! close-callbacks key)
+                             callback)))
     (when (procedure? proc)
       (proc)))
   (define cptr (function-ptr on-destroy (_fun _pointer _pointer -> _void)))
