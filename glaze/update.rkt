@@ -351,13 +351,13 @@
   (unless (and (string? key-id) (non-empty-string? key-id))
     (raise-argument-error 'write-signed-update-manifest "non-empty string?" key-id))
   (define payload (update-manifest->payload-bytes manifest))
-  (write-signed-envelope
-   payload key-id
-   (lambda (bytes)
-     (base64-decode
-      (string->bytes/utf-8
-       (sign-bytes bytes #:private-key private-key #:password password))))
-   output))
+  (write-signed-envelope payload
+                         key-id
+                         (lambda (bytes)
+                           (base64-decode (string->bytes/utf-8 (sign-bytes bytes
+                                                                           #:private-key private-key
+                                                                           #:password password))))
+                         output))
 
 (define (read-signed-update-wrapper input)
   (define value (read-json input))
@@ -397,15 +397,14 @@
      (when (and expected-key-id (not (string=? expected-key-id key-id)))
        (raise-arguments-error 'verify-signed-update-manifest
                               "manifest was signed by an unexpected key"
-                              "expected" expected-key-id
-                              "actual" key-id))
+                              "expected"
+                              expected-key-id
+                              "actual"
+                              key-id))
      public-key)
    (lambda (key payload signature)
-     (verify-bytes payload
-                   #:public-key key
-                   #:signature (bytes->base64-string signature)))
+     (verify-bytes payload #:public-key key #:signature (bytes->base64-string signature)))
    payload-bytes->update-manifest))
-
 
 ;; --------------------------------------------------------------------------
 ;; Selection, bounded download, verification, and rollback orchestration
