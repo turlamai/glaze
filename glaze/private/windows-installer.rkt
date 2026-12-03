@@ -5,7 +5,8 @@
 ;; windows-installer-metadata; this owner only stages inputs and drives the
 ;; external toolchain.
 
-(require (prefix-in wb: waybill/packaging/msi)
+(require waybill/packaging/nsis
+         (prefix-in wb: waybill/packaging/msi)
          racket/file
          racket/port
          "archive-fallback.rkt"
@@ -84,18 +85,14 @@
     [(find-tool "makensis")
      (define nsis-path (make-temporary-file "glaze-installer-~a.nsi"))
      (define setup-exe (build-path dist (string-append app-name "-setup.exe")))
-     (when (file-exists? setup-exe)
-       (delete-file setup-exe))
      (dynamic-wind (lambda ()
                      (call-with-output-file
                       nsis-path
                       (lambda (out)
-                        (display (windows-nsis app-name dist version publisher identifier) out))
+                        (display (windows-nsis app-name dist version publisher identifier #:waybill-output? #t) out))
                       #:exists 'replace))
                    (lambda ()
-                     (if (run (find-executable-path "makensis" #f) (path->string nsis-path))
-                         setup-exe
-                         (error 'build-app "NSIS build failed; see output above")))
+                     (build-nsis! nsis-path setup-exe #:makensis (find-executable-path "makensis" #f)))
                    (lambda ()
                      (when (file-exists? nsis-path)
                        (delete-file nsis-path))))]
