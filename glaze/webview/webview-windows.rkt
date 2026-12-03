@@ -50,7 +50,6 @@
          racket/runtime-path
          "../native-transport.rkt"
          "../tray/tray-protocol.rkt"
-         "../private/id-allocator.rkt"
          "../private/win-stdio.rkt"
          "../private/win32-arch.rkt"
          "../private/windows-capture.rkt")
@@ -553,7 +552,8 @@
                   [thread #:mutable]
                   [deliver-queue #:mutable]
                   on-close
-                  [appearance #:mutable])
+                  [appearance #:mutable]
+                  [menu-state #:mutable])
   #:transparent)
 
 ;; WebView2 locks its user-data folder and keeps the lock briefly after
@@ -604,9 +604,15 @@
        [(= msg WM_COMMAND)
         ;; Menu bar selection: LOWORD(wParam) is the menu id.
         (define id (bitwise-and w #xFFFF))
-        (define thunk (menu-action-lookup id))
+        (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
+        (define state (and wv (win:webview-menu-state wv)))
+        (define thunk
+          (and state (not (unbox (win:webview-closed?-box wv)))
+               (zero? l) (zero? (bitwise-and w #xFFFF0000))
+               (hash-ref (window-menu-actions state) id #f)))
         (when thunk
-          (thunk))
+          (with-handlers ([exn:fail? (lambda (e) ((current-glaze-error-reporter) e "webview:menu"))])
+            (thunk)))
         0]
        [(= msg WM_CLOSE)
         (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
@@ -622,6 +628,8 @@
         (define key (cast hwnd _pointer _uintptr))
         (define wv (hash-ref wndprocs key #f))
         (when wv
+          ;; DestroyWindow owns destruction of the installed menu handle.
+          (set-win:webview-menu-state! wv #f)
           (set-box! (win:webview-hwnd-box wv) #f))
         (hash-remove! wndprocs key)
         0]
@@ -849,7 +857,8 @@
                  #f
                  (make-async-channel #f)
                  on-close
-                 appearance))
+                 appearance
+                 #f))
   (define instance (GetModuleHandleW #f))
 
   ;; controller callback: AddRef both interfaces into the handle, Navigate,
@@ -1306,16 +1315,13 @@
 
 ;; ---- menu bar ----
 ;; A Win32 HMENU attached with SetMenu; selections arrive as WM_COMMAND with
-;; the menu id in LOWORD(wParam), dispatched through the id-allocator to the
+;; the menu id in LOWORD(wParam), dispatched through the window's table to the
 ;; Racket thunk. Accelerators are display-only here ("Ctrl+O" shows
 ;; right-aligned in the item; wiring real keys needs an accelerator table +
 ;; TranslateAccelerator in the pump — documented v1 limitation).
 
-(define menu-sema (make-semaphore 1))
-(define menu-allocator (make-id-allocator))
-
-(define (menu-action-lookup id)
-  (call-with-semaphore menu-sema (lambda () (id-allocator-lookup menu-allocator id))))
+;; One installed menu and its callback table belong to one HWND.
+(struct window-menu (handle actions) #:transparent)
 
 (define MF_STRING #x00000000)
 (define MF_SEPARATOR #x00000800)
@@ -1335,35 +1341,67 @@
 (define DrawMenuBar
   (and user32 (get-ffi-obj "DrawMenuBar" user32 (_fun _pointer -> _bool) (lambda () #f))))
 
-(define (win-build-menu! m)
+(define (win-build-menu! m register!)
   (define hmenu (CreateMenu))
-  (for ([e (in-list (menu-items m))])
-    (cond
-      [(menu-separator? e) (AppendMenuW hmenu MF_SEPARATOR 0 #f)]
-      [else
-       (define id
-         (call-with-semaphore menu-sema
-                              (lambda ()
-                                (id-allocator-register! menu-allocator (menu-item-action e)))))
-       (define label
-         (if (menu-item-accel e)
-             (format "~a\t~a" (menu-item-label e) (menu-item-accel e))
-             (menu-item-label e)))
-       (AppendMenuW hmenu MF_STRING id (wstr label))]))
-  hmenu)
+  (unless hmenu (error 'set-menu! "CreateMenu failed"))
+  (with-handlers ([exn:fail? (lambda (e) (DestroyMenu hmenu) (raise e))])
+    (for ([e (in-list (menu-items m))])
+      (unless
+          (cond
+            [(menu-separator? e) (AppendMenuW hmenu MF_SEPARATOR 0 #f)]
+            [else
+             (define id (register! (menu-item-action e)))
+             (define label
+               (if (menu-item-accel e)
+                   (format "~a\t~a" (menu-item-label e) (menu-item-accel e))
+                   (menu-item-label e)))
+             (AppendMenuW hmenu MF_STRING id (wstr label))])
+        (error 'set-menu! "AppendMenuW failed")))
+    hmenu))
 
 (define (set-menu! wv menus)
   (define hwnd (unbox (win:webview-hwnd-box wv)))
-  (unless (and hwnd CreateMenu AppendMenuW SetMenuW)
+  (unless (and hwnd CreateMenu DestroyMenu AppendMenuW SetMenuW DrawMenuBar)
     (error 'set-menu! "Win32 menu API unavailable"))
+  (define actions (make-hasheqv))
+  (define next-id 1)
+  (define (register! action)
+    (when (> next-id #xFFFF)
+      (error 'set-menu! "menu exceeds Win32 command ID capacity"))
+    (define id next-id)
+    (set! next-id (add1 next-id))
+    (hash-set! actions id action)
+    id)
   (define menubar (CreateMenu))
-  (for ([m (in-list menus)])
-    (unless (menu? m)
-      (error 'set-menu! "expected a menu? value, got: ~a" m))
-    (define hsub (win-build-menu! m))
-    (AppendMenuW menubar MF_POPUP (cast hsub _pointer _uintptr) (wstr (menu-title m))))
-  (unless (and (SetMenuW hwnd menubar) (DrawMenuBar hwnd))
-    (error 'set-menu! "SetMenu failed"))
+  (unless menubar (error 'set-menu! "CreateMenu failed"))
+  (define installed? #f)
+  (dynamic-wind
+   void
+   (lambda ()
+     (for ([m (in-list menus)])
+       (unless (menu? m)
+         (error 'set-menu! "expected a menu? value, got: ~a" m))
+       (define hsub (win-build-menu! m register!))
+       (define attached? #f)
+       (dynamic-wind
+        void
+        (lambda ()
+          (unless (AppendMenuW menubar MF_POPUP (cast hsub _pointer _uintptr) (wstr (menu-title m)))
+            (error 'set-menu! "AppendMenuW submenu failed"))
+          (set! attached? #t))
+        (lambda () (unless attached? (DestroyMenu hsub)))))
+     (define previous (win:webview-menu-state wv))
+     (unless (SetMenuW hwnd menubar)
+       (error 'set-menu! "SetMenu failed"))
+     ;; SetMenu does not destroy the detached old menu. The new callback
+     ;; table becomes active only after installation succeeds.
+     (set! installed? #t)
+     (set-win:webview-menu-state! wv (window-menu menubar actions))
+     (when previous (DestroyMenu (window-menu-handle previous)))
+     ;; A redraw failure does not undo the successful SetMenu.
+     (unless (DrawMenuBar hwnd)
+       (error 'set-menu! "DrawMenuBar failed")))
+   (lambda () (unless installed? (DestroyMenu menubar))))
   (void))
 
 (define (closed? wv)
