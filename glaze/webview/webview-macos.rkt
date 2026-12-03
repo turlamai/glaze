@@ -694,9 +694,10 @@
   (call-with-semaphore pump-lock
                        (lambda ()
                          (set! open-windows (add1 open-windows))
-                         ;; Start on the 0 -> 1 transition only; a still-dying old pump from the
-                         ;; tiny overlap window observes the new count and keeps servicing.
-                         (when (= open-windows 1)
+                         ;; Reuse a pump that has not yet relinquished ownership.
+                         ;; Starting on the count transition alone can leave two
+                         ;; pumps servicing AppKit during a close/reopen race.
+                         (unless pump-thread
                            (set! pump-thread (thread pump-forever))))))
 
 (define (release-pump!)
@@ -704,7 +705,14 @@
 
 (define (pump-forever)
   (let loop ()
-    (define keep-going? (call-with-semaphore pump-lock (lambda () (> open-windows 0))))
+    (define keep-going?
+      (call-with-semaphore pump-lock
+                           (lambda ()
+                             (cond
+                               [(positive? open-windows) #t]
+                               [else
+                                (set! pump-thread #f)
+                                #f]))))
     (when keep-going?
       ;; A dying pump thread is silent by default (no window left, no
       ;; exception surface): report, keep the loop alive, and let the
