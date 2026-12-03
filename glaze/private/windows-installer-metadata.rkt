@@ -4,7 +4,7 @@
 ;; execution is owned by glaze/private/windows-installer.
 
 (require (only-in waybill/packaging/license default-license-notice text->rtf)
-         file/sha1
+         (only-in waybill/packaging/identity glaze-legacy-upgrade-code check-upgrade-code)
          racket/file
          racket/path
          racket/string)
@@ -18,17 +18,7 @@
          default-license-notice
          dmg-style-applescript)
 
-(define (stable-upgrade-code identifier)
-  (define digest (subbytes (sha1-bytes (open-input-string identifier)) 0 16))
-  (bytes-set! digest 6 (bitwise-ior #x50 (bitwise-and #x0f (bytes-ref digest 6))))
-  (bytes-set! digest 8 (bitwise-ior #x80 (bitwise-and #x3f (bytes-ref digest 8))))
-  (define hex (string-upcase (bytes->hex-string digest)))
-  (format "{~a-~a-~a-~a-~a}"
-          (substring hex 0 8)
-          (substring hex 8 12)
-          (substring hex 12 16)
-          (substring hex 16 20)
-          (substring hex 20 32)))
+(define stable-upgrade-code glaze-legacy-upgrade-code)
 
 (define (xml-escape value)
   (for/fold ([result value])
@@ -41,17 +31,6 @@
 ;; GUID in the braced or the bare form, case-insensitive. The MSI always
 ;; stores the braced upper-case form, which is what Windows Installer
 ;; compares, so anything else must be normalized rather than copied.
-(define upgrade-code-pattern #px"^(?:\\{([0-9A-Fa-f-]{36})\\}|([0-9A-Fa-f-]{36}))$")
-(define upgrade-code-hex-pattern
-  #px"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
-
-(define (check-upgrade-code who code)
-  (define match (and (string? code) (regexp-match upgrade-code-pattern code)))
-  (define hex (and match (or (cadr match) (caddr match))))
-  (unless (and hex (regexp-match? upgrade-code-hex-pattern hex))
-    (raise-argument-error who "upgrade-code-string?" code))
-  (format "{~a}" (string-upcase hex)))
-
 ;; `Upgrade` rows for products from another installer family, typically the
 ;; previous packaging stack, whose UpgradeCode was derived from a different
 ;; identifier. FindRelatedProducts puts their product codes into one property
