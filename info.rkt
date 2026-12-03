@@ -14,6 +14,7 @@
     "web-server"
     "web-server-lib"
     "db-lib"
+    "net-lib"
     ;; Shared application contract (value codec, structured errors,
     ;; lifecycle, schema), resolved through the Racket package catalog.
     ;; The floor is the lowest version this suite actually covers; raise
