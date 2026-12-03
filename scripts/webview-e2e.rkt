@@ -249,6 +249,17 @@
   (log (format "nav timeout: title=~s url=~s" (webview-title wv) (webview-url wv))))
 (check! "navigate: page 2 title commits" title2-ok?)
 
+;; Exercise borrowed UTF-16 Navigate inputs repeatedly, after the native
+;; call has returned. This verifies functionality, not heap consumption.
+(when (eq? (system-type 'os) 'windows)
+  (for ([i (in-range 6)])
+    (define first? (even? i))
+    (define page (if first? "index.html" "p2.html"))
+    (define expected (if first? "E2E One" "E2E Two"))
+    (webview-navigate wv (format "http://127.0.0.1:~a/~a?iteration=~a" port page i))
+    (check! (format "navigate: repeated Windows navigation ~a" i)
+            (wait-until (lambda () (equal? (webview-title wv) expected))))))
+
 ;; All platforms must expose a page-level scheme. macOS explicitly supports
 ;; per-window appearance, so require its media query to follow live changes.
 ;; Other backends currently promise only the native request contract.
