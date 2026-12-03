@@ -225,13 +225,14 @@ WXEOF
 (define (nsis-escape value)
   (string-replace (string-replace value "$" "$$") "\"" "$\\\""))
 
-(define (windows-nsis app-name dist-dir version publisher identifier)
+(define (windows-nsis app-name dist-dir version publisher identifier
+                      #:waybill-output? [waybill-output? #f])
   (format
    #<<NSI
 Unicode True
 !include "MUI2.nsh"
 Name "~a"
-OutFile "~a\~a-setup.exe"
+OutFile "~a"
 RequestExecutionLevel admin
 InstallDir "$PROGRAMFILES64\~a"
 InstallDirRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\~a" "InstallLocation"
@@ -264,8 +265,9 @@ Section "Uninstall"
 SectionEnd
 NSI
    (nsis-escape app-name)
-   (path->string dist-dir)
-   (nsis-escape app-name)
+   (if waybill-output?
+       "${WAYBILL_OUTPUT}"
+       (format "~a\\~a-setup.exe" (path->string dist-dir) (nsis-escape app-name)))
    (nsis-escape app-name)
    (nsis-escape identifier)
    (path->string dist-dir)
