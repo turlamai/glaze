@@ -475,15 +475,14 @@
 ;; every other failure (including signature rejection) unchanged. This
 ;; adapter must never turn a verification failure into a successful result.
 (define (with-legacy-download-errors thunk)
-  (with-handlers
-      ([exn:fail?
-        (lambda (e)
-          (if (equal? (exn-message e)
-                      "verify-artifact!: artifact SHA-256 does not match authenticated metadata")
-              (raise (exn:fail
-                      "download SHA-256 does not match authenticated metadata"
-                      (exn-continuation-marks e)))
-              (raise e)))])
+  (with-handlers ([exn:fail?
+                   (lambda (e)
+                     (if (equal?
+                          (exn-message e)
+                          "verify-artifact!: artifact SHA-256 does not match authenticated metadata")
+                         (raise (exn:fail "download SHA-256 does not match authenticated metadata"
+                                          (exn-continuation-marks e)))
+                         (raise e)))])
     (thunk)))
 
 (define (verify-update-artifact! candidate path #:public-key [public-key #f])
@@ -495,9 +494,8 @@
      (verify-artifact! path
                        (update-artifact-size artifact)
                        (update-artifact-sha256 artifact)
-                       #:validate
-                       (lambda (file)
-                         (verify-artifact-signature! artifact file public-key))))))
+                       #:validate (lambda (file)
+                                    (verify-artifact-signature! artifact file public-key))))))
 
 (define (download-update config candidate destination)
   (define artifact (update-candidate-artifact candidate))
@@ -508,14 +506,14 @@
     (error 'download-update "signed artifact size exceeds configured download limit"))
   (with-legacy-download-errors
    (lambda ()
-     (download-artifact! (update-artifact-url artifact) destination
-                         #:size (update-artifact-size artifact)
-                         #:sha256 (update-artifact-sha256 artifact)
-                         #:maximum-bytes maximum
-                         #:validate
-                         (lambda (file)
-                           (verify-artifact-signature!
-                            artifact file (updater-config-public-key config)))))))
+     (download-artifact!
+      (update-artifact-url artifact)
+      destination
+      #:size (update-artifact-size artifact)
+      #:sha256 (update-artifact-sha256 artifact)
+      #:maximum-bytes maximum
+      #:validate (lambda (file)
+                   (verify-artifact-signature! artifact file (updater-config-public-key config)))))))
 
 (define (make-install-plan candidate
                            downloaded-path
