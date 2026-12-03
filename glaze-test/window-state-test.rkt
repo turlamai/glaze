@@ -91,3 +91,8 @@
                         (list (string->path "glaze")
                               (string->path "com.example.app")
                               (string->path "window-state.json"))))))
+
+(test-case "default-window-state-path: dot components cannot escape the app directory"
+  (for ([id (in-list '("." ".." ""))])
+    (check-equal? (default-window-state-path id)
+                  (default-window-state-path "app"))))
