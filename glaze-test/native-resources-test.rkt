@@ -37,3 +37,15 @@
    (lambda ()
      (delete-directory/files root)
      (delete-file outside))))
+
+(test-case "malformed resource components preserve the SPA fallback"
+  (define root (make-temporary-file "glaze-malformed-resource-~a" 'directory))
+  (dynamic-wind
+   void
+   (lambda ()
+     (call-with-output-file (build-path root "index.html") (lambda (out) (display "INDEX" out)))
+     (for ([segment (in-list (list "" (string #\nul) (path->string root)))])
+       (define-values (mime bytes) (static-resource root (list segment)))
+       (check-equal? mime #"text/html; charset=utf-8")
+       (check-equal? bytes #"INDEX")))
+   (lambda () (delete-directory/files root))))
