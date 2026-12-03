@@ -61,7 +61,11 @@
   (and path
        (file-exists? path)
        (with-handlers ([exn:fail? (lambda (_) #f)])
-         (call-with-input-file path (lambda (input) (jsexpr->window-state (read-json input)))))))
+         (call-with-input-file path
+                               (lambda (input)
+                                 (define value (read-json input))
+                                 (and (eof-object? (read-json input))
+                                      (jsexpr->window-state value))))))))
 
 (define (write-window-state! path state)
   (unless (window-state? state)
