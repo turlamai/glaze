@@ -936,7 +936,8 @@
                     (add-script cwv (wstr native-bootstrap-js) #f)
                     (define add-filter
                       (cast (vtfn cwv 57) _fpointer (_fun _pointer _pointer _int -> _int32)))
-                    (add-filter cwv (wstr "http://glaze.localhost/*") 0) ; WEB_RESOURCE_CONTEXT_ALL
+                    (call-with-wstr "http://glaze.localhost/*"
+                                    (lambda (p) (add-filter cwv p 0))) ; WEB_RESOURCE_CONTEXT_ALL
                     (define wrr-handler
                       (make-com-event-handler IID-WebResourceHandler
                                               (lambda (_sender args)
@@ -1052,18 +1053,21 @@
         (log "warning: no APPLICATION icon group in the executable; window uses the default icon"))
 
       (define hwnd
-        (CreateWindowExW 0
-                         class-name
-                         (wstr title)
-                         WS_OVERLAPPEDWINDOW
-                         CW_USEDEFAULT
-                         CW_USEDEFAULT
-                         width
-                         height
-                         0
-                         #f
-                         instance
-                         #f))
+        (call-with-wstr
+         title
+         (lambda (title-ptr)
+           (CreateWindowExW 0
+                            class-name
+                            title-ptr
+                            WS_OVERLAPPEDWINDOW
+                            CW_USEDEFAULT
+                            CW_USEDEFAULT
+                            width
+                            height
+                            0
+                            #f
+                            instance
+                            #f))))
       (unless hwnd
         (error 'open-webview "CreateWindowExW failed"))
       (set-box! (win:webview-hwnd-box wv) hwnd)
