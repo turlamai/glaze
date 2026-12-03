@@ -5,7 +5,8 @@
 ;; is a distribution-format degradation, deliberately unlike the GUI runtime's
 ;; fail-hard contract.
 
-(require racket/file
+(require waybill/packaging/archive
+         racket/file
          racket/path
          "build-tools.rkt")
 
@@ -32,9 +33,8 @@
                           (path->string archive-path)))
              archive-path)]
        [(find-executable-path "zip" #f)
-        (and (parameterize ([current-directory parent])
-               (run (find-executable-path "zip" #f) "-r" (path->string archive-path) base))
-             archive-path)]
+        (build-archive! dist-abs archive-path #:format 'zip #:layout 'directory
+                        #:zip (find-executable-path "zip" #f))]
        [else
         (displayln "[glaze] No zip tool found; skipping archive." (current-error-port))
         #f])]
@@ -42,12 +42,15 @@
     [(and (equal? fmt "tar.gz") (find-executable-path "tar" #f))
      ;; Run from the parent and pass a relative archive name: some Windows tar
      ;; builds mishandle absolute drive paths, especially under emulation.
-     (and (parameterize ([current-directory parent])
-            (run (find-executable-path "tar" #f)
-                 "-czf"
-                 (path->string (file-name-from-path archive-path))
-                 base))
-          archive-path)]
+     (if (eq? (system-type 'os) 'windows)
+         (and (parameterize ([current-directory parent])
+                (run (find-executable-path "tar" #f)
+                     "-czf"
+                     (path->string (file-name-from-path archive-path))
+                     base))
+              archive-path)
+         (build-archive! dist-abs archive-path #:format 'tar.gz #:layout 'directory
+                         #:tar (find-executable-path "tar" #f)))]
     [else
      (displayln "[glaze] No archive tool found; skipping." (current-error-port))
      #f]))
