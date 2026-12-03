@@ -26,9 +26,14 @@
     [(not (and (path-string? dir) (directory-exists? dir))) (values #f #f)]
     [(not (andmap string? segments)) (values #f #f)]
     [else
-     (define candidate (apply build-path dir segments))
+     ;; Invalid decoded paths (for example NUL or absolute components)
+     ;; must not raise through a native resource callback.
+     (define candidate
+       (with-handlers ([exn:fail:contract? (lambda (_) #f)])
+         (apply build-path dir segments)))
      (cond
-       [(and (file-exists? candidate)
+       [(and candidate
+             (file-exists? candidate)
              (not (directory-exists? candidate))
              (static-file-contained? dir candidate))
         (values (path->mime-type candidate) (file->bytes candidate))]
