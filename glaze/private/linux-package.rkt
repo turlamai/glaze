@@ -145,18 +145,18 @@
          (let ()
            (define root (linux-staging-tree dist app-name icon-path))
            (and root
-                (dynamic-wind
-                 (lambda () (void))
-                 (lambda ()
-                   (make-directory* (build-path root "DEBIAN"))
-                   (call-with-output-file
-                    (build-path root "DEBIAN" "control")
-                    (lambda (out)
-                      (display (deb-control app-name version publisher (deb-arch-name)) out))
-                    #:exists 'replace)
-                   (define deb-path (build-path dist (string-append app-name ".deb")))
-                   (build-deb! root deb-path #:dpkg-deb dpkg-deb))
-                 (lambda () (delete-tree-quietly! root))))))))
+                (dynamic-wind (lambda () (void))
+                              (lambda ()
+                                (make-directory* (build-path root "DEBIAN"))
+                                (call-with-output-file
+                                 (build-path root "DEBIAN" "control")
+                                 (lambda (out)
+                                   (display (deb-control app-name version publisher (deb-arch-name))
+                                            out))
+                                 #:exists 'replace)
+                                (define deb-path (build-path dist (string-append app-name ".deb")))
+                                (build-deb! root deb-path #:dpkg-deb dpkg-deb))
+                              (lambda () (delete-tree-quietly! root))))))))
 
 (define (linux-rpm! dist app-name version publisher identifier [icon-path #f])
   (with-handlers ([exn:fail? (lambda (e)
@@ -169,22 +169,27 @@
          (let ([root (linux-staging-tree dist app-name icon-path)])
            (and root
                 (dynamic-wind
-                  void
-                  (lambda ()
-                    (define spec (make-temporary-file "glaze-rpm-~a.spec"))
-                    (dynamic-wind
-                      void
-                      (lambda ()
-                        (call-with-output-file spec
-                          #:exists 'replace
-                          (lambda (out)
-                            (display (rpm-spec app-name version publisher root
-                                               (linux-icon-bucket app-name icon-path)) out)))
-                        (build-rpm! root spec
-                                    (build-path dist (string-append app-name ".rpm"))
-                                    #:rpmbuild rpmbuild))
-                      (lambda () (delete-file spec))))
-                  (lambda () (delete-tree-quietly! root))))))))
+                 void
+                 (lambda ()
+                   (define spec (make-temporary-file "glaze-rpm-~a.spec"))
+                   (dynamic-wind void
+                                 (lambda ()
+                                   (call-with-output-file
+                                    spec
+                                    #:exists 'replace
+                                    (lambda (out)
+                                      (display (rpm-spec app-name
+                                                         version
+                                                         publisher
+                                                         root
+                                                         (linux-icon-bucket app-name icon-path))
+                                               out)))
+                                   (build-rpm! root
+                                               spec
+                                               (build-path dist (string-append app-name ".rpm"))
+                                               #:rpmbuild rpmbuild))
+                                 (lambda () (delete-file spec))))
+                 (lambda () (delete-tree-quietly! root))))))))
 
 (define (linux-appimage! dist app-name [icon-path #f])
   (with-handlers ([exn:fail? (lambda (e)
@@ -224,7 +229,8 @@
                (define ok?
                  (case tool
                    [("appimagetool")
-                    (build-appimage! appdir appimage-path
+                    (build-appimage! appdir
+                                     appimage-path
                                      #:appimagetool (find-executable-path "appimagetool" #f))]
                    [else
                     (putenv "OUTPUT" (path->string appimage-path))
