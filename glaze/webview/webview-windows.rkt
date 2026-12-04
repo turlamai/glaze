@@ -1408,7 +1408,8 @@
         void
         (lambda ()
           (unless (call-with-wstr (menu-title m)
-                                  (lambda (p) (AppendMenuW menubar MF_POPUP (cast hsub _pointer _uintptr) p)))
+                                  (lambda (p)
+                                    (AppendMenuW menubar MF_POPUP (cast hsub _pointer _uintptr) p)))
             (error 'set-menu! "AppendMenuW submenu failed"))
           (set! attached? #t))
         (lambda ()
