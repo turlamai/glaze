@@ -108,21 +108,23 @@ racket main.rkt</code></pre>
 
         <!-- Visual Showcase: conceptual diagram, not an application screenshot -->
         <section class="vs-showcase" id="visual-showcase" aria-label="Product workflow illustration">
-            <div class="kit-container">
+            <div class="kit-container kit-story product-story">
                 <div class="vs-intro">
-                    <span class="vs-label">PRODUCT IN CONTEXT · 产品如何工作</span>
+                    <span class="kit-kicker" data-i18n="vs.kicker">使用场景</span>
                     <h2 class="kit-h2"><span data-i18n="vs.title">Racket 在后台，Web UI 在原生窗口中。</span></h2>
                     <p class="vs-lead" data-i18n="vs.lead">Racket 后端处理应用逻辑，Web 前端呈现交互，系统 WebView 提供真正的桌面窗口。</p>
                 </div>
-                <div class="vs-frame">
+                <figure class="kit-showcase">
+                    <div class="kit-showcase-media">
                     <div class="vs-art" style="text-align:center"><img src="glaze-architecture.svg" alt="Glaze architecture: application, public modules, runtime kernel, native adapters and Keel contracts" width="800" height="520" loading="lazy"></div>
                     <div class="vs-stage">
                         <div class="vs-step"><span class="vs-glyph" aria-hidden="true">{}</span><b data-i18n="vs.s1">编写后端</b><small data-i18n="vs.s1-small">在 Racket 实现应用逻辑</small></div>
                         <div class="vs-step"><span class="vs-glyph" aria-hidden="true">▣</span><b data-i18n="vs.s2">构建界面</b><small data-i18n="vs.s2-small">使用 HTML / CSS / JS 呈现</small></div>
                         <div class="vs-step"><span class="vs-glyph" aria-hidden="true">◈</span><b data-i18n="vs.s3">桌面交付</b><small data-i18n="vs.s3-small">经平台 WebView 和打包验证</small></div>
                     </div>
-                    <p class="vs-caption" data-i18n="vs.caption">架构或工作流程示意，非当前 GUI 截图；实际可用能力以项目文档和验收记录为准。</p>
-                </div>
+                    </div>
+                    <figcaption data-i18n="vs.caption">架构或工作流程示意，非当前 GUI 截图；实际可用能力以项目文档和验收记录为准。</figcaption>
+                </figure>
             </div>
         </section>
 
@@ -274,7 +276,7 @@ racket main.rkt</code></pre>
             </div>
             <div class="kit-footer-bottom">
                 <span data-i18n="footer.copyright">© 2026 TuringLambda AI · MIT · 本地优先，隐私默认。</span>
-                <span class="kit-mono">site-kit v1.0.2</span>
+                <span class="kit-mono">site-kit v1.1.0</span>
             </div>
         </div>
     </footer>
@@ -357,7 +359,8 @@ racket main.rkt</code></pre>
     "footer.portal": "全部产品",
     "footer.docs": "文档",
     "footer.license": "MIT License",
-    "footer.copyright": "© 2026 TuringLambda AI · MIT · 本地优先，隐私默认。"
+    "footer.copyright": "© 2026 TuringLambda AI · MIT · 本地优先，隐私默认。",
+    "vs.kicker": "使用场景"
   },
   "en": {
     "nav.features": "Features",
@@ -425,7 +428,8 @@ racket main.rkt</code></pre>
     "footer.portal": "All products",
     "footer.docs": "Documentation",
     "footer.license": "MIT License",
-    "footer.copyright": "© 2026 TuringLambda AI · MIT · Local-first, private by default."
+    "footer.copyright": "© 2026 TuringLambda AI · MIT · Local-first, private by default.",
+    "vs.kicker": "In context"
   }
 }</script>
 </body>
