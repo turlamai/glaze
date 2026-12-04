@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   failure, and cover replacement and multi-window isolation in native E2E.
 - Strengthen the Linux AppImage launch gate by observing the visible
   native window and process liveness rather than requiring log output.
+- Verify each release asset against its original producer checksum before
+  publishing the final SHA256SUMS; test the verification gate in regular CI.
 
 
 - Reuse Keel 0.4 SemVer precedence (new minimum dependency); correct non-decimal prerelease identifier ordering, preserve Glaze update channels and the signed JSON format.
