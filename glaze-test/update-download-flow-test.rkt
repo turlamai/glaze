@@ -199,8 +199,10 @@
      (define bytes (file->bytes archive))
      (bytes-set! bytes 10 (bitwise-xor 255 (bytes-ref bytes 10)))
      (call-with-output-file archive (lambda (out) (write-bytes bytes out)) #:exists 'truncate/replace)
-     (check-exn #rx"download SHA-256 does not match"
-                (lambda () (download-update config candidate (build-path work "bad.tar.gz") #:trusted-ca-file ca-pem)))
+     (check-exn
+      #rx"download SHA-256 does not match"
+      (lambda ()
+        (download-update config candidate (build-path work "bad.tar.gz") #:trusted-ca-file ca-pem)))
 
      ;; Install the verified copy (download-update verified it).
      (define extract (build-path work "extract"))
