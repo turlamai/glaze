@@ -119,7 +119,7 @@ jobs:
           archive="$(find package-dist -maxdepth 1 -type f -name '*.zip' -print -quit)"
           destination="release-assets/glaze-${GLAZE_VERSION}.zip"
           mv "$archive" "$destination"
-          sha256sum "$destination" > "${destination}.sha256"
+          (cd release-assets && sha256sum "glaze-${GLAZE_VERSION}.zip" > "glaze-${GLAZE_VERSION}.zip.sha256")
           awk -v version="$GLAZE_VERSION" '
             $0 ~ ("^## \\[" version "\\]") { capture = 1; next }
             capture && /^## / { exit }
@@ -492,7 +492,15 @@ jobs:
               echo "::error::Missing or empty release asset/checksum: $asset"
               exit 1
             }
-            sha256sum "$asset" >> SHA256SUMS
+            # Verify the producer's digest and exact filename before
+            # promoting the download. PowerShell sidecars use CRLF.
+            expected="$(tr -d '\r' < "$asset.sha256")"
+            actual="$(sha256sum "$asset")"
+            if [[ "$expected" != "$actual" ]]; then
+              echo "::error::Producer checksum mismatch: $asset"
+              exit 1
+            fi
+            printf '%s\n' "$actual" >> SHA256SUMS
           done
           LC_ALL=C sort -k2 -o SHA256SUMS SHA256SUMS
           sha256sum -c SHA256SUMS
