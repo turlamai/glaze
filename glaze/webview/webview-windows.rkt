@@ -607,8 +607,10 @@
         (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
         (define state (and wv (win:webview-menu-state wv)))
         (define thunk
-          (and state (not (unbox (win:webview-closed?-box wv)))
-               (zero? l) (zero? (bitwise-and w #xFFFF0000))
+          (and state
+               (not (unbox (win:webview-closed?-box wv)))
+               (zero? l)
+               (zero? (bitwise-and w #xFFFF0000))
                (hash-ref (window-menu-actions state) id #f)))
         (when thunk
           (with-handlers ([exn:fail? (lambda (e) ((current-glaze-error-reporter) e "webview:menu"))])
@@ -1343,19 +1345,21 @@
 
 (define (win-build-menu! m register!)
   (define hmenu (CreateMenu))
-  (unless hmenu (error 'set-menu! "CreateMenu failed"))
-  (with-handlers ([exn:fail? (lambda (e) (DestroyMenu hmenu) (raise e))])
+  (unless hmenu
+    (error 'set-menu! "CreateMenu failed"))
+  (with-handlers ([exn:fail? (lambda (e)
+                               (DestroyMenu hmenu)
+                               (raise e))])
     (for ([e (in-list (menu-items m))])
-      (unless
-          (cond
-            [(menu-separator? e) (AppendMenuW hmenu MF_SEPARATOR 0 #f)]
-            [else
-             (define id (register! (menu-item-action e)))
-             (define label
-               (if (menu-item-accel e)
-                   (format "~a\t~a" (menu-item-label e) (menu-item-accel e))
-                   (menu-item-label e)))
-             (AppendMenuW hmenu MF_STRING id (wstr label))])
+      (unless (cond
+                [(menu-separator? e) (AppendMenuW hmenu MF_SEPARATOR 0 #f)]
+                [else
+                 (define id (register! (menu-item-action e)))
+                 (define label
+                   (if (menu-item-accel e)
+                       (format "~a\t~a" (menu-item-label e) (menu-item-accel e))
+                       (menu-item-label e)))
+                 (AppendMenuW hmenu MF_STRING id (wstr label))])
         (error 'set-menu! "AppendMenuW failed")))
     hmenu))
 
@@ -1373,7 +1377,8 @@
     (hash-set! actions id action)
     id)
   (define menubar (CreateMenu))
-  (unless menubar (error 'set-menu! "CreateMenu failed"))
+  (unless menubar
+    (error 'set-menu! "CreateMenu failed"))
   (define installed? #f)
   (dynamic-wind
    void
@@ -1389,7 +1394,9 @@
           (unless (AppendMenuW menubar MF_POPUP (cast hsub _pointer _uintptr) (wstr (menu-title m)))
             (error 'set-menu! "AppendMenuW submenu failed"))
           (set! attached? #t))
-        (lambda () (unless attached? (DestroyMenu hsub)))))
+        (lambda ()
+          (unless attached?
+            (DestroyMenu hsub)))))
      (define previous (win:webview-menu-state wv))
      (unless (SetMenuW hwnd menubar)
        (error 'set-menu! "SetMenu failed"))
@@ -1397,11 +1404,14 @@
      ;; table becomes active only after installation succeeds.
      (set! installed? #t)
      (set-win:webview-menu-state! wv (window-menu menubar actions))
-     (when previous (DestroyMenu (window-menu-handle previous)))
+     (when previous
+       (DestroyMenu (window-menu-handle previous)))
      ;; A redraw failure does not undo the successful SetMenu.
      (unless (DrawMenuBar hwnd)
        (error 'set-menu! "DrawMenuBar failed")))
-   (lambda () (unless installed? (DestroyMenu menubar))))
+   (lambda ()
+     (unless installed?
+       (DestroyMenu menubar))))
   (void))
 
 (define (closed? wv)
