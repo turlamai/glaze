@@ -41,16 +41,14 @@
 (test-case "native origin mapping requires an exact authority boundary"
   (define origin (native-app-origin))
   (for ([url (in-list '("glaze://app" "http://glaze.localhost"
-                        "glaze://application/private.html"
-                        "glaze://app.evil/private.html"
-                        "glaze://app@evil/private.html"
-                        "http://glaze.localhost.evil/private.html"
-                        "http://glaze.localhost:8080/private.html"
-                        "https://glaze.localhost@evil/private.html"))])
+                                      "glaze://application/private.html"
+                                      "glaze://app.evil/private.html"
+                                      "glaze://app@evil/private.html"
+                                      "http://glaze.localhost.evil/private.html"
+                                      "http://glaze.localhost:8080/private.html"
+                                      "https://glaze.localhost@evil/private.html"))])
     (check-equal? (native-origin-url url) origin url))
   (for ([url (in-list '("glaze://app/assets/a.js?x=1#part"
                         "http://glaze.localhost/assets/a.js?x=1#part"
                         "https://glaze.localhost/assets/a.js?x=1#part"))])
-    (check-equal? (native-origin-url url)
-                  (string-append origin "assets/a.js?x=1#part")
-                  url)))
+    (check-equal? (native-origin-url url) (string-append origin "assets/a.js?x=1#part") url)))
