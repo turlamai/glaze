@@ -373,10 +373,17 @@
       (if GetAvailableCoreWebView2BrowserVersionString
           (GetAvailableCoreWebView2BrowserVersionString #f)
           (values -1 #f)))
-    (unless (and (zero? hr) vp)
-      (error 'make-environment-options "no available WebView2 runtime version"))
-    (ptr-set! out _pointer 0 (com-wstr (wstr->string vp)))
-    S_OK)
+    (cond
+      [(and (zero? hr) vp)
+       ;; Both APIs use caller-owned CoTaskMemFree strings. Transfer the
+       ;; original allocation to the options getter's caller rather than
+       ;; decoding, copying and leaking the loader's allocation.
+       (ptr-set! out _pointer 0 vp)
+       S_OK]
+      [else
+       (ptr-set! out _pointer 0 #f)
+       (when vp (CoTaskMemFree vp))
+       (if (negative? hr) hr (- #x80004005 #x100000000))]))
   (define (put-ignore self value)
     S_OK)
   (define (get-false self out)
@@ -666,8 +673,8 @@
   (when controller
     (define close-ctrl (cast (vtfn controller 24) _fpointer (_fun _pointer -> _int32)))
     (close-ctrl controller)
+    (define msg (malloc (ctype-sizeof _MSG) 'atomic))
     (let loop ([deadline (+ (current-inexact-milliseconds) 200)])
-      (define msg (malloc (ctype-sizeof _MSG) 'atomic))
       (when (PeekMessageW msg #f 0 0 PM_REMOVE)
         (TranslateMessage msg)
         (DispatchMessageW msg))
