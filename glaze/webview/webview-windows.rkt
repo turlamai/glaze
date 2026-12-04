@@ -748,12 +748,11 @@
      void
      (lambda ()
        (define-values (hr resp)
-         (call-with-wstr
-          headers
-          (lambda (headers-ptr)
-            (call-with-wstr (if (= status 200) "OK" "Not Found")
-                            (lambda (reason-ptr)
-                              (make-resp env stream status reason-ptr headers-ptr))))))
+         (call-with-wstr headers
+                         (lambda (headers-ptr)
+                           (call-with-wstr (if (= status 200) "OK" "Not Found")
+                                           (lambda (reason-ptr)
+                                             (make-resp env stream status reason-ptr headers-ptr))))))
        (unless (and (= hr S_OK) resp)
          (error 'win-scheme-serve!
                 "CreateWebResourceResponse failed: 0x~x"
@@ -832,8 +831,7 @@
           ;; PostWebMessageAsJson consumes a borrowed input string.
           ;; Keep it alive for the synchronous COM call, then free it
           ;; even if the call raises.
-          (define hr
-            (call-with-wstr (native-delivery-json js) (lambda (payload) (post cwv payload))))
+          (define hr (call-with-wstr (native-delivery-json js) (lambda (payload) (post cwv payload))))
           (trace "deliver: post hr=0x~x" (bitwise-and hr #xffffffff))))
       (loop))))
 
@@ -873,7 +871,9 @@
   ;; loads from http://glaze.localhost/ and the resource filter intercepts
   ;; it before any network access.
   (define initial-url
-    (if native-transport (native-origin-url url) url))
+    (if native-transport
+        (native-origin-url url)
+        url))
   (define ctrl-handler
     (make-com-handler
      IID-CtrlHandler
@@ -1053,21 +1053,20 @@
         (log "warning: no APPLICATION icon group in the executable; window uses the default icon"))
 
       (define hwnd
-        (call-with-wstr
-         title
-         (lambda (title-ptr)
-           (CreateWindowExW 0
-                            class-name
-                            title-ptr
-                            WS_OVERLAPPEDWINDOW
-                            CW_USEDEFAULT
-                            CW_USEDEFAULT
-                            width
-                            height
-                            0
-                            #f
-                            instance
-                            #f))))
+        (call-with-wstr title
+                        (lambda (title-ptr)
+                          (CreateWindowExW 0
+                                           class-name
+                                           title-ptr
+                                           WS_OVERLAPPEDWINDOW
+                                           CW_USEDEFAULT
+                                           CW_USEDEFAULT
+                                           width
+                                           height
+                                           0
+                                           #f
+                                           instance
+                                           #f))))
       (unless hwnd
         (error 'open-webview "CreateWindowExW failed"))
       (set-box! (win:webview-hwnd-box wv) hwnd)
