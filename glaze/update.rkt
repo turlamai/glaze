@@ -5,7 +5,9 @@
 ;; Platform-specific elevation and process replacement stay in adapters;
 ;; the security-sensitive selection, verification, and rollback live here.
 
-(require json
+(require (only-in waybill/manifest/envelope write-signed-envelope verify-signed-envelope)
+         (only-in waybill verify-artifact! download-artifact!)
+         json
          net/base64
          net/http-client
          net/url
@@ -349,15 +351,13 @@
   (unless (and (string? key-id) (non-empty-string? key-id))
     (raise-argument-error 'write-signed-update-manifest "non-empty string?" key-id))
   (define payload (update-manifest->payload-bytes manifest))
-  (define signature (sign-bytes payload #:private-key private-key #:password password))
-  (write-json (hasheq 'schema
-                      update-manifest-schema-version
-                      'payload
-                      (bytes->base64-string payload)
-                      'signature
-                      (hasheq 'algorithm "ed25519" 'key_id key-id 'value signature))
-              output)
-  (newline output))
+  (write-signed-envelope payload
+                         key-id
+                         (lambda (bytes)
+                           (base64-decode (string->bytes/utf-8 (sign-bytes bytes
+                                                                           #:private-key private-key
+                                                                           #:password password))))
+                         output))
 
 (define (read-signed-update-wrapper input)
   (define value (read-json input))
@@ -391,17 +391,20 @@
   (values (payload-bytes->update-manifest payload) payload key-id signature))
 
 (define (verify-signed-update-manifest input public-key #:key-id [expected-key-id #f])
-  (define-values (payload key-id signature) (read-signed-update-wrapper input))
-  (when (and expected-key-id (not (string=? expected-key-id key-id)))
-    (raise-arguments-error 'verify-signed-update-manifest
-                           "manifest was signed by an unexpected key"
-                           "expected"
-                           expected-key-id
-                           "actual"
-                           key-id))
-  (unless (verify-bytes payload #:public-key public-key #:signature signature)
-    (error 'verify-signed-update-manifest "Ed25519 manifest signature verification failed"))
-  (payload-bytes->update-manifest payload))
+  (verify-signed-envelope
+   input
+   (lambda (key-id)
+     (when (and expected-key-id (not (string=? expected-key-id key-id)))
+       (raise-arguments-error 'verify-signed-update-manifest
+                              "manifest was signed by an unexpected key"
+                              "expected"
+                              expected-key-id
+                              "actual"
+                              key-id))
+     public-key)
+   (lambda (key payload signature)
+     (verify-bytes payload #:public-key key #:signature (bytes->base64-string signature)))
+   payload-bytes->update-manifest))
 
 ;; --------------------------------------------------------------------------
 ;; Selection, bounded download, verification, and rollback orchestration
@@ -459,25 +462,7 @@
          item))
      (and artifact (update-candidate manifest artifact))]))
 
-(define (verify-update-artifact! candidate path #:public-key [public-key #f])
-  (unless (update-candidate? candidate)
-    (raise-argument-error 'verify-update-artifact! "update-candidate?" candidate))
-  (define artifact (update-candidate-artifact candidate))
-  (unless (= (file-size path) (update-artifact-size artifact))
-    (raise-arguments-error 'verify-update-artifact!
-                           "download size does not match signed manifest"
-                           "expected"
-                           (update-artifact-size artifact)
-                           "actual"
-                           (file-size path)))
-  (define actual (string-downcase (sha256-file path)))
-  (unless (string=? actual (update-artifact-sha256 artifact))
-    (raise-arguments-error 'verify-update-artifact!
-                           "download SHA-256 does not match signed manifest"
-                           "expected"
-                           (update-artifact-sha256 artifact)
-                           "actual"
-                           actual))
+(define (verify-artifact-signature! artifact path public-key)
   (when (update-artifact-signature artifact)
     (unless public-key
       (error 'verify-update-artifact! "artifact signature is present but no public key was supplied"))
@@ -488,34 +473,50 @@
       (error 'verify-update-artifact! "Ed25519 artifact signature verification failed")))
   path)
 
-(define (download-update config candidate destination)
+;; Preserve the historical public error for digest mismatch while leaving
+;; every other failure (including signature rejection) unchanged. This
+;; adapter must never turn a verification failure into a successful result.
+(define (with-legacy-download-errors thunk)
+  (with-handlers ([exn:fail?
+                   (lambda (e)
+                     (if (equal?
+                          (exn-message e)
+                          "verify-artifact!: artifact SHA-256 does not match authenticated metadata")
+                         (raise (exn:fail "download SHA-256 does not match authenticated metadata"
+                                          (exn-continuation-marks e)))
+                         (raise e)))])
+    (thunk)))
+
+(define (verify-update-artifact! candidate path #:public-key [public-key #f])
+  (unless (update-candidate? candidate)
+    (raise-argument-error 'verify-update-artifact! "update-candidate?" candidate))
+  (define artifact (update-candidate-artifact candidate))
+  (with-legacy-download-errors
+   (lambda ()
+     (verify-artifact! path
+                       (update-artifact-size artifact)
+                       (update-artifact-sha256 artifact)
+                       #:validate (lambda (file)
+                                    (verify-artifact-signature! artifact file public-key))))))
+
+(define (download-update config candidate destination #:trusted-ca-file [trusted-ca-file #f])
   (define artifact (update-candidate-artifact candidate))
   (define maximum (updater-config-maximum-download-bytes config))
   (unless (https-url? (update-artifact-url artifact))
     (error 'download-update "signed artifact URL must use HTTPS"))
   (when (> (update-artifact-size artifact) maximum)
     (error 'download-update "signed artifact size exceeds configured download limit"))
-  (make-parent-directory* destination)
-  (define partial (path-add-extension destination #".partial"))
-  (when (file-exists? partial)
-    (delete-file partial))
-  (with-handlers ([exn:fail? (lambda (error)
-                               (when (file-exists? partial)
-                                 (delete-file partial))
-                               (raise error))])
-    (define input
-      (open-update-input (update-artifact-url artifact) 'download-update #:https-only? #t))
-    (dynamic-wind void
-                  (lambda ()
-                    (call-with-output-file partial
-                                           #:exists 'truncate/replace
-                                           #:mode 'binary
-                                           (lambda (output)
-                                             (copy-limited! input output maximum 'download-update))))
-                  (lambda () (close-input-port input)))
-    (verify-update-artifact! candidate partial #:public-key (updater-config-public-key config))
-    (rename-file-or-directory partial destination #t)
-    destination))
+  (with-legacy-download-errors
+   (lambda ()
+     (download-artifact!
+      (update-artifact-url artifact)
+      destination
+      #:size (update-artifact-size artifact)
+      #:sha256 (update-artifact-sha256 artifact)
+      #:maximum-bytes maximum
+      #:trusted-ca-file trusted-ca-file
+      #:validate (lambda (file)
+                   (verify-artifact-signature! artifact file (updater-config-public-key config)))))))
 
 (define (make-install-plan candidate
                            downloaded-path

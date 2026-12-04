@@ -3,7 +3,8 @@
 ;; Deterministic Windows installer identity and source templates. Toolchain
 ;; execution is owned by glaze/private/windows-installer.
 
-(require file/sha1
+(require (only-in waybill/packaging/license default-license-notice text->rtf)
+         (only-in waybill/packaging/identity glaze-legacy-upgrade-code check-upgrade-code)
          racket/file
          racket/path
          racket/string)
@@ -17,17 +18,7 @@
          default-license-notice
          dmg-style-applescript)
 
-(define (stable-upgrade-code identifier)
-  (define digest (subbytes (sha1-bytes (open-input-string identifier)) 0 16))
-  (bytes-set! digest 6 (bitwise-ior #x50 (bitwise-and #x0f (bytes-ref digest 6))))
-  (bytes-set! digest 8 (bitwise-ior #x80 (bitwise-and #x3f (bytes-ref digest 8))))
-  (define hex (string-upcase (bytes->hex-string digest)))
-  (format "{~a-~a-~a-~a-~a}"
-          (substring hex 0 8)
-          (substring hex 8 12)
-          (substring hex 12 16)
-          (substring hex 16 20)
-          (substring hex 20 32)))
+(define stable-upgrade-code glaze-legacy-upgrade-code)
 
 (define (xml-escape value)
   (for/fold ([result value])
@@ -40,17 +31,6 @@
 ;; GUID in the braced or the bare form, case-insensitive. The MSI always
 ;; stores the braced upper-case form, which is what Windows Installer
 ;; compares, so anything else must be normalized rather than copied.
-(define upgrade-code-pattern #px"^(?:\\{([0-9A-Fa-f-]{36})\\}|([0-9A-Fa-f-]{36}))$")
-(define upgrade-code-hex-pattern
-  #px"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
-
-(define (check-upgrade-code who code)
-  (define match (and (string? code) (regexp-match upgrade-code-pattern code)))
-  (define hex (and match (or (cadr match) (caddr match))))
-  (unless (and hex (regexp-match? upgrade-code-hex-pattern hex))
-    (raise-argument-error who "upgrade-code-string?" code))
-  (format "{~a}" (string-upcase hex)))
-
 ;; `Upgrade` rows for products from another installer family, typically the
 ;; previous packaging stack, whose UpgradeCode was derived from a different
 ;; identifier. FindRelatedProducts puts their product codes into one property
@@ -162,39 +142,6 @@ WXEOF
 
 ;; ---- wizard license page ----
 
-(define default-license-notice
-  "This software is distributed under the terms of its accompanying license. The complete license text ships with the application. By continuing the installation you accept those terms.")
-
-(define (rtf-escape-char ch)
-  (define code (char->integer ch))
-  (case ch
-    [(#\\) "\\\\"]
-    [(#\{) "\\{"]
-    [(#\}) "\\}"]
-    [(#\newline) "\\par\n"]
-    [(#\return) ""]
-    [(#\tab) "\\tab "]
-    [else
-     (cond
-       [(< code 128) (string ch)]
-       ;; RTF \uN takes a signed 16-bit code unit.
-       [(<= code #xFFFF)
-        (format "\\u~a?"
-                (if (>= code #x8000)
-                    (- code #x10000)
-                    code))]
-       [else
-        (define value (- code #x10000))
-        (format "\\u~a?\\u~a?"
-                (+ #xD800 (quotient value #x400))
-                (+ #xDC00 (remainder value #x400)))])]))
-
-(define (text->rtf text)
-  (string-append
-   "{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fswiss\\fcharset0 Segoe UI;}}\\fs18 "
-   (apply string-append (map rtf-escape-char (string->list text)))
-   "\\par}"))
-
 (define (project-license-text project-dir)
   (and project-dir
        (for/or ([name (in-list '("LICENSE" "LICENSE.txt" "COPYING" "COPYING.txt"))])
@@ -255,15 +202,20 @@ WXEOF
 ;; NSIS supports silent installation via /S. The ARP keys below make install,
 ;; upgrade, and uninstall detection work for winget and Windows Settings.
 (define (nsis-escape value)
-  (string-replace (string-replace value "$" "$$") "\"" "$\\\""))
+  (string-replace (string-replace value "$" "$") "\"" "$\\\""))
 
-(define (windows-nsis app-name dist-dir version publisher identifier)
+(define (windows-nsis app-name
+                      dist-dir
+                      version
+                      publisher
+                      identifier
+                      #:waybill-output? [waybill-output? #f])
   (format
    #<<NSI
 Unicode True
 !include "MUI2.nsh"
 Name "~a"
-OutFile "~a\~a-setup.exe"
+OutFile "~a"
 RequestExecutionLevel admin
 InstallDir "$PROGRAMFILES64\~a"
 InstallDirRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\~a" "InstallLocation"
@@ -296,8 +248,9 @@ Section "Uninstall"
 SectionEnd
 NSI
    (nsis-escape app-name)
-   (path->string dist-dir)
-   (nsis-escape app-name)
+   (if waybill-output?
+       "${WAYBILL_OUTPUT}"
+       (format "~a\\~a-setup.exe" (path->string dist-dir) (nsis-escape app-name)))
    (nsis-escape app-name)
    (nsis-escape identifier)
    (path->string dist-dir)

@@ -431,7 +431,8 @@ jobs:
             echo "AppImage exited before the timeout (status $status)" >&2
             exit 1
           fi
-          test -s "$RUNNER_TEMP/appimage.log"
+          # A healthy GUI may be silent; the timeout above is the liveness assertion.
+          cat "$RUNNER_TEMP/appimage.log"
 
       - name: Zero-env cold launch + packaged invoke/SSE acceptance (glaze#131, G4)
         if: runner.os == 'Linux'

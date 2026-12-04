@@ -6,7 +6,10 @@
 ;; independently; one failing tool never blocks the others. Package metadata
 ;; text lives in linux-package-metadata.
 
-(require racket/file
+(require waybill/packaging/appimage
+         waybill/packaging/rpm
+         waybill/packaging/deb
+         racket/file
          racket/list
          racket/path
          racket/string
@@ -142,20 +145,18 @@
          (let ()
            (define root (linux-staging-tree dist app-name icon-path))
            (and root
-                (dynamic-wind
-                 (lambda () (void))
-                 (lambda ()
-                   (make-directory* (build-path root "DEBIAN"))
-                   (call-with-output-file
-                    (build-path root "DEBIAN" "control")
-                    (lambda (out)
-                      (display (deb-control app-name version publisher (deb-arch-name)) out))
-                    #:exists 'replace)
-                   (define deb-path (build-path dist (string-append app-name ".deb")))
-                   (and (run dpkg-deb "--root-owner-group" "--build" root (path->string deb-path))
-                        (file-exists? deb-path)
-                        deb-path))
-                 (lambda () (delete-tree-quietly! root))))))))
+                (dynamic-wind (lambda () (void))
+                              (lambda ()
+                                (make-directory* (build-path root "DEBIAN"))
+                                (call-with-output-file
+                                 (build-path root "DEBIAN" "control")
+                                 (lambda (out)
+                                   (display (deb-control app-name version publisher (deb-arch-name))
+                                            out))
+                                 #:exists 'replace)
+                                (define deb-path (build-path dist (string-append app-name ".deb")))
+                                (build-deb! root deb-path #:dpkg-deb dpkg-deb))
+                              (lambda () (delete-tree-quietly! root))))))))
 
 (define (linux-rpm! dist app-name version publisher identifier [icon-path #f])
   (with-handlers ([exn:fail? (lambda (e)
@@ -164,46 +165,31 @@
                                         (exn-message e))
                                #f)])
     (define rpmbuild (find-executable-path "rpmbuild" #f))
-    (and
-     rpmbuild
-     (let ()
-       (define root (linux-staging-tree dist app-name icon-path))
-       (and root
-            (dynamic-wind
-             (lambda () (void))
-             (lambda ()
-               (define top (make-temporary-file "glaze-rpm-~a" 'directory))
-               (for ([sub (in-list '("BUILD" "RPMS" "SOURCES" "SPECS" "SRPMS"))])
-                 (make-directory* (build-path top sub)))
-               (define spec-path (build-path top "SPECS" (string-append app-name ".spec")))
-               (call-with-output-file
-                spec-path
-                (lambda (out)
-                  (display
-                   (rpm-spec app-name version publisher root (linux-icon-bucket app-name icon-path))
-                   out))
-                #:exists 'replace)
-               (define ok?
-                 (run rpmbuild
-                      "-bb"
-                      (path->string spec-path)
-                      "--define"
-                      (string-append "_topdir " (path->string top))))
-               (define rpm-path (build-path dist (string-append app-name ".rpm")))
-               (when ok?
-                 (define candidate
-                   (let loop ([dir (build-path top "RPMS")])
-                     (append-map (lambda (entry)
-                                   (define full (build-path dir entry))
-                                   (cond
-                                     [(directory-exists? full) (loop full)]
-                                     [(string-suffix? (path->string entry) ".rpm") (list full)]
-                                     [else '()]))
-                                 (directory-list dir))))
-                 (when (pair? candidate)
-                   (copy-file (first candidate) rpm-path #t)))
-               (and (file-exists? rpm-path) rpm-path))
-             (lambda () (delete-tree-quietly! root))))))))
+    (and rpmbuild
+         (let ([root (linux-staging-tree dist app-name icon-path)])
+           (and root
+                (dynamic-wind
+                 void
+                 (lambda ()
+                   (define spec (make-temporary-file "glaze-rpm-~a.spec"))
+                   (dynamic-wind void
+                                 (lambda ()
+                                   (call-with-output-file
+                                    spec
+                                    #:exists 'replace
+                                    (lambda (out)
+                                      (display (rpm-spec app-name
+                                                         version
+                                                         publisher
+                                                         root
+                                                         (linux-icon-bucket app-name icon-path))
+                                               out)))
+                                   (build-rpm! root
+                                               spec
+                                               (build-path dist (string-append app-name ".rpm"))
+                                               #:rpmbuild rpmbuild))
+                                 (lambda () (delete-file spec))))
+                 (lambda () (delete-tree-quietly! root))))))))
 
 (define (linux-appimage! dist app-name [icon-path #f])
   (with-handlers ([exn:fail? (lambda (e)
@@ -243,13 +229,9 @@
                (define ok?
                  (case tool
                    [("appimagetool")
-                    ;; appimagetool ships AS an AppImage; hosts without
-                    ;; FUSE (CI runners, containers) must run it via
-                    ;; self-extraction instead of a runtime mount.
-                    (putenv "APPIMAGE_EXTRACT_AND_RUN" "1")
-                    (run (find-executable-path "appimagetool" #f)
-                         (path->string appdir)
-                         (path->string appimage-path))]
+                    (build-appimage! appdir
+                                     appimage-path
+                                     #:appimagetool (find-executable-path "appimagetool" #f))]
                    [else
                     (putenv "OUTPUT" (path->string appimage-path))
                     (run (find-executable-path "linuxdeploy" #f)

@@ -192,15 +192,17 @@
      (check-true (update-candidate? candidate) "the HTTPS manifest selects N+1")
 
      (define downloaded (build-path work "downloaded.tar.gz"))
-     (check-equal? (download-update config candidate downloaded) downloaded)
+     (check-equal? (download-update config candidate downloaded #:trusted-ca-file ca-pem) downloaded)
      (check-equal? (file-size downloaded) (file-size archive))
 
      ;; Corrupting the served bytes must fail the digest check.
      (define bytes (file->bytes archive))
      (bytes-set! bytes 10 (bitwise-xor 255 (bytes-ref bytes 10)))
      (call-with-output-file archive (lambda (out) (write-bytes bytes out)) #:exists 'truncate/replace)
-     (check-exn #rx"download SHA-256 does not match"
-                (lambda () (download-update config candidate (build-path work "bad.tar.gz"))))
+     (check-exn
+      #rx"download SHA-256 does not match"
+      (lambda ()
+        (download-update config candidate (build-path work "bad.tar.gz") #:trusted-ca-file ca-pem)))
 
      ;; Install the verified copy (download-update verified it).
      (define extract (build-path work "extract"))
