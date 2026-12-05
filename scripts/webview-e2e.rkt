@@ -257,22 +257,46 @@
      (define before (user-objects))
      (define peak before)
      (define detached-ok? #t)
+     (define samples-ok? (positive? before))
+     (define rollback-ok? #t)
+     (define (sample!)
+       (define count (user-objects))
+       (unless (positive? count)
+         (set! samples-ok? #f))
+       (set! peak (max peak count)))
      (for ([i (in-range 200)])
        (define previous (GetMenu hwnd))
        (install-menu! i)
        (define current (GetMenu hwnd))
        (unless (and previous current (IsMenu current) (not (IsMenu previous)))
          (set! detached-ok? #f))
-       (set! peak (max peak (user-objects))))
+       (sample!)
+       ;; Exercise failure after a native submenu has been allocated.
+       ;; The installed menu must survive and the failed construction
+       ;; must not leave its temporary USER objects behind.
+       (when (zero? (modulo i 5))
+         (define rejected?
+           (with-handlers ([exn:fail? (lambda (_) #t)])
+             (webview-set-menu!
+              wv (list (make-menu "Partial" (list (make-menu-item "Action"))) 'invalid-menu))
+             #f))
+         (define retained (GetMenu hwnd))
+         (unless (and rejected? retained current
+                      (= (cast retained _pointer _uintptr)
+                         (cast current _pointer _uintptr))
+                      (IsMenu retained))
+           (set! rollback-ok? #f))
+         (sample!)))
      (define after (user-objects))
      (log (format "menu soak: USER objects baseline=~a peak=~a final=~a"
                   before peak after))
      (check! "menu soak: 200 detached handles destroyed" detached-ok?)
-     (check! "menu soak: USER object sampling available" (and (positive? before) (positive? after)))
+     (check! "menu soak: 40 failed replacements retain installed handle" rollback-ok?)
+     (check! "menu soak: USER object sampling available" (and samples-ok? (positive? after)))
      ;; Process-wide noise can add a few unrelated USER objects; this is
      ;; a bounded-growth gate rather than an exact per-menu object count.
      (check! "menu soak: bounded USER object growth"
-             (and (positive? before) (<= (- peak before) 16) (<= (- after before) 8))))
+             (and samples-ok? (positive? after) (<= (- peak before) 16) (<= (- after before) 8))))
    (lambda () (webview-set-menu! wv '()))))
 
 ;; Exercise the appearance request contract independently of page styling.
