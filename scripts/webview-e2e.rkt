@@ -46,6 +46,7 @@
          racket/string
          racket/tcp
          ffi/unsafe
+         ffi/unsafe/atomic
          glaze/api
          glaze/api-macros
          glaze/app
@@ -138,6 +139,8 @@
 (printf "[e2e] server up on ~a, backend-supported?=~a\n" port (webview-supported?))
 
 (define closed? (box #f))
+(define close-count 0)
+(define close-atomic? #f)
 (define state-path (make-temporary-file "glaze-window-state-e2e-~a.json"))
 (define wv
   (open-window (format "http://127.0.0.1:~a/" port)
@@ -145,7 +148,10 @@
                #:width 640
                #:height 480
                #:window-state state-path
-               #:on-close (lambda () (set-box! closed? #t))))
+               #:on-close (lambda ()
+                            (set! close-count (add1 close-count))
+                            (set! close-atomic? (in-atomic-mode?))
+                            (set-box! closed? #t))))
 (check! "open: open-window returns webview" (webview? wv))
 (unless (webview? wv)
   (printf "[e2e] backend unavailable on this host — FAIL\n")
@@ -222,6 +228,82 @@
   (webview-set-menu! wv '())
   (send-menu! 1)
   (check! "menu: removed callback no longer dispatches" (= new-count before-removal)))
+
+;; Windows resource soak, enabled in the Windows E2E job.
+;; For local runs set GLAZE_WINDOWS_MENU_SOAK=1 on a quiet desktop.
+;; IsMenu checks detached native handles directly; GetGuiResources samples
+;; process-wide USER objects, not private bytes or the WebView2 child heap.
+(when (and (eq? (system-type 'os) 'windows)
+           (equal? (getenv "GLAZE_WINDOWS_MENU_SOAK") "1"))
+  (define user32 (ffi-lib "user32"))
+  (define kernel32 (ffi-lib "kernel32"))
+  (define GetMenu (get-ffi-obj "GetMenu" user32 (_fun _pointer -> _pointer)))
+  (define IsMenu (get-ffi-obj "IsMenu" user32 (_fun _pointer -> _bool)))
+  (define GetCurrentProcess
+    (get-ffi-obj "GetCurrentProcess" kernel32 (_fun -> _pointer)))
+  (define GetGuiResources
+    (get-ffi-obj "GetGuiResources" user32 (_fun _pointer _uint -> _uint)))
+  (define hwnd
+    ((dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd)
+     (webview-handle wv)))
+  (define process (GetCurrentProcess))
+  (define (user-objects) (GetGuiResources process 1)) ; GR_USEROBJECTS
+  (define (install-menu! n)
+    (webview-set-menu!
+     wv
+     (list (make-menu (format "Soak ~a" n)
+                      (list (make-menu-item "One")
+                            (make-menu-item "Two")
+                            (make-menu-item "Three"))))))
+  (dynamic-wind
+   void
+   (lambda ()
+     ;; Warm up native menu machinery before taking the baseline.
+     (for ([i (in-range 10)]) (install-menu! i))
+     (define before (user-objects))
+     (define peak before)
+     (define detached-ok? #t)
+     (define samples-ok? (positive? before))
+     (define rollback-ok? #t)
+     (define (sample!)
+       (define count (user-objects))
+       (unless (positive? count)
+         (set! samples-ok? #f))
+       (set! peak (max peak count)))
+     (for ([i (in-range 200)])
+       (define previous (GetMenu hwnd))
+       (install-menu! i)
+       (define current (GetMenu hwnd))
+       (unless (and previous current (IsMenu current) (not (IsMenu previous)))
+         (set! detached-ok? #f))
+       (sample!)
+       ;; Exercise failure after a native submenu has been allocated.
+       ;; The installed menu must survive and the failed construction
+       ;; must not leave its temporary USER objects behind.
+       (when (zero? (modulo i 5))
+         (define rejected?
+           (with-handlers ([exn:fail? (lambda (_) #t)])
+             (webview-set-menu!
+              wv (list (make-menu "Partial" (list (make-menu-item "Action"))) 'invalid-menu))
+             #f))
+         (define retained (GetMenu hwnd))
+         (unless (and rejected? retained current
+                      (= (cast retained _pointer _uintptr)
+                         (cast current _pointer _uintptr))
+                      (IsMenu retained))
+           (set! rollback-ok? #f))
+         (sample!)))
+     (define after (user-objects))
+     (log (format "menu soak: USER objects baseline=~a peak=~a final=~a"
+                  before peak after))
+     (check! "menu soak: 200 detached handles destroyed" detached-ok?)
+     (check! "menu soak: 40 failed replacements retain installed handle" rollback-ok?)
+     (check! "menu soak: USER object sampling available" (and samples-ok? (positive? after)))
+     ;; Process-wide noise can add a few unrelated USER objects; this is
+     ;; a bounded-growth gate rather than an exact per-menu object count.
+     (check! "menu soak: bounded USER object growth"
+             (and samples-ok? (positive? after) (<= (- peak before) 16) (<= (- after before) 8))))
+   (lambda () (webview-set-menu! wv '()))))
 
 ;; Exercise the appearance request contract independently of page styling.
 (check! "appearance: defaults to system" (eq? (webview-appearance wv) 'system))
@@ -399,7 +481,21 @@
 (check! "navigation policy: foreign Host refused" (equal? foreign-status 403))
 (check! "navigation policy: loopback Host served" (equal? loopback-status 200))
 
-(webview-close wv)
+(cond
+  [(eq? (system-type 'os) 'windows)
+   (define SendMessageW
+     (get-ffi-obj "SendMessageW" (ffi-lib "user32") (_fun _pointer _uint _uintptr _intptr -> _intptr)))
+   (define hwnd
+     ((dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd) (webview-handle wv)))
+   ;; Both requests are delivered on a native callback stack. The pump
+   ;; must own the eventual close, invoking the application only once.
+   (SendMessageW hwnd #x0010 0 0)
+   (SendMessageW hwnd #x0010 0 0)
+   (check! "close: Windows WM_CLOSE reaches deferred teardown"
+           (wait-until (lambda () (and (unbox closed?) (webview-closed? wv)))))
+   (check! "close: Windows on-close runs outside atomic mode" (not close-atomic?))
+   (check! "close: Windows repeated WM_CLOSE fires callback once" (= close-count 1))]
+  [else (webview-close wv)])
 (sleep 0.5)
 (check! "close: on-close fired" (unbox closed?))
 (check! "appearance: closed window reports closed" (webview-closed? wv))
@@ -558,6 +654,20 @@
 
 (define nt (start-native-transport #:api nt-routes #:events conf-bus #:public-dir nt-dir))
 (define nt-closed? (box #f))
+(define windows-handler-count
+  (and (eq? (system-type 'os) 'windows)
+       (dynamic-require 'glaze/webview/webview-windows 'win:live-event-handler-count)))
+(define handlers-before (and windows-handler-count (windows-handler-count)))
+(define windows-completion-count
+  (and (eq? (system-type 'os) 'windows)
+       (dynamic-require 'glaze/webview/webview-windows 'win:live-completion-handler-count)))
+(define windows-options-count
+  (and (eq? (system-type 'os) 'windows)
+       (dynamic-require 'glaze/webview/webview-windows 'win:live-options-count)))
+(when windows-completion-count
+  (check! "open: earlier Windows creation handlers retired"
+          (zero? (windows-completion-count))))
+(define options-before (and windows-options-count (windows-options-count)))
 (define ntw
   (open-webview (native-app-origin)
                 #:title "glaze e2e native"
@@ -566,6 +676,9 @@
                 #:native-transport nt
                 #:on-close (lambda () (set-box! nt-closed? #t))))
 (check! "open: native window opens" (webview? ntw))
+(when windows-handler-count
+  (check! "open: native bridge owns two event handlers"
+          (= (windows-handler-count) (+ handlers-before 2))))
 (define nt-url-ok?
   (wait-until (lambda ()
                 (and (webview-url ntw) (string-prefix? (webview-url ntw) (native-app-origin))))))
@@ -612,6 +725,22 @@
 (check! "close: URL unavailable" (not (webview-url ntw)))
 (check! "close: capture unavailable" (not (webview-capture! ntw)))
 (check! "close: geometry unavailable" (not (webview-window-state ntw)))
+(when (eq? (system-type 'os) 'windows)
+  ;; Keep the transport alive during close; late WebView2 callbacks must
+  ;; not retain a usable interface or require a second Release.
+  (webview-close ntw)
+  (check! "close: repeated Windows native close is safe" (webview-closed? ntw))
+  (check! "close: repeated Windows close leaves title unavailable" (not (webview-title ntw)))
+  (check! "close: repeated Windows close leaves URL unavailable" (not (webview-url ntw)))
+  (check! "close: native event handler count returns to baseline"
+          (wait-until (lambda () (= (windows-handler-count) handlers-before)) 5))
+  (check! "close: Windows creation handlers retired"
+          (wait-until (lambda () (zero? (windows-completion-count))) 5))
+  ;; The runtime may keep an options reference for its environment.
+  ;; Compare against the baseline after native close, not immediately
+  ;; after the asynchronous creation request has returned.
+  (check! "close: Windows options count returns to baseline"
+          (wait-until (lambda () (<= (windows-options-count) options-before)) 10)))
 (define sd1-thread (thread (lambda () (native-transport-shutdown! nt))))
 (check! "teardown: shutdown returns promptly" (sync/timeout 10 sd1-thread))
 (define stats-after-shutdown (native-transport-stats nt))
@@ -687,6 +816,59 @@
         (equal? (and (hash? (unbox pw-denied)) (hash-ref (unbox pw-denied) 'code))
                 "capability-denied"))
 (delete-directory/files pw-dir)
+
+;; ---- Windows native lifecycle: overlapping windows and reopen ----
+;; Independent transports keep each window's bridge and resource handlers
+;; distinct. Close one while the other is live, then reopen a fresh pair.
+(when (eq? (system-type 'os) 'windows)
+  (define lifecycle-dir (make-temporary-file "glaze-win-lifecycle-~a" 'directory))
+  (define baseline (windows-handler-count))
+  (define options-baseline (windows-options-count))
+  (define (with-native-window proc)
+    (define transport (start-native-transport #:api '() #:public-dir lifecycle-dir))
+    (dynamic-wind
+     void
+     (lambda ()
+       (define w (open-webview (native-app-origin)
+                               #:title "Windows lifecycle"
+                               #:width 400
+                               #:height 300
+                               #:native-transport transport))
+       (dynamic-wind void (lambda () (proc w)) (lambda () (webview-close w))))
+     (lambda () (native-transport-shutdown! transport))))
+  (dynamic-wind
+   void
+   (lambda ()
+     (call-with-output-file
+      (build-path lifecycle-dir "index.html")
+      (lambda (o) (display "<!doctype html><title>Lifecycle ready</title>" o)))
+     (for ([cycle (in-range 2)])
+       (with-native-window
+        (lambda (first)
+          (with-native-window
+           (lambda (second)
+             (check! "lifecycle: both windows loaded"
+                     (wait-until (lambda ()
+                                   (and (equal? (webview-title first) "Lifecycle ready")
+                                        (equal? (webview-title second) "Lifecycle ready")))
+                                 30))
+             (check! "lifecycle: two windows own four event handlers"
+                     (= (windows-handler-count) (+ baseline 4)))
+             (define closing (if (zero? cycle) first second))
+             (define surviving (if (zero? cycle) second first))
+             (webview-close closing)
+             (check! "lifecycle: closing one window releases only its handlers"
+                     (wait-until (lambda () (= (windows-handler-count) (+ baseline 2))) 5))
+             (check! "lifecycle: surviving native window remains usable"
+                     (and (not (webview-closed? surviving))
+                          (equal? (webview-title surviving) "Lifecycle ready")))))))
+       (check! "lifecycle: event handlers return to baseline after pair closes"
+               (wait-until (lambda () (= (windows-handler-count) baseline)) 5))
+       (check! "lifecycle: completion handlers retire after reopen"
+               (wait-until (lambda () (zero? (windows-completion-count))) 5))
+       (check! "lifecycle: options return to baseline after pair closes"
+               (wait-until (lambda () (<= (windows-options-count) options-baseline)) 10))))
+   (lambda () (delete-directory/files lifecycle-dir))))
 
 ;; ---- native CSP enforcement (all desktop hosts) ----
 ;; An external same-origin script must execute and report whether the
