@@ -172,6 +172,7 @@ jobs:
       - name: Run webview e2e
         env:
           WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+          GLAZE_WINDOWS_MENU_SOAK: ${{ runner.os == 'Windows' && '1' || '0' }}
           # Exercise the acceptance-only autoplay hatch on every platform so
           # its code path (bindings + logging) is covered by upstream CI.
           GLAZE_ALLOW_PROGRAMMATIC_PLAYBACK: '1'

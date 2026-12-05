@@ -373,10 +373,17 @@
       (if GetAvailableCoreWebView2BrowserVersionString
           (GetAvailableCoreWebView2BrowserVersionString #f)
           (values -1 #f)))
-    (unless (and (zero? hr) vp)
-      (error 'make-environment-options "no available WebView2 runtime version"))
-    (ptr-set! out _pointer 0 (com-wstr (wstr->string vp)))
-    S_OK)
+    (cond
+      [(and (zero? hr) vp)
+       ;; Both APIs use caller-owned CoTaskMemFree strings. Transfer the
+       ;; original allocation to the options getter's caller rather than
+       ;; decoding, copying and leaking the loader's allocation.
+       (ptr-set! out _pointer 0 vp)
+       S_OK]
+      [else
+       (ptr-set! out _pointer 0 #f)
+       (when vp (CoTaskMemFree vp))
+       (if (negative? hr) hr (- #x80004005 #x100000000))]))
   (define (put-ignore self value)
     S_OK)
   (define (get-false self out)
@@ -666,8 +673,8 @@
   (when controller
     (define close-ctrl (cast (vtfn controller 24) _fpointer (_fun _pointer -> _int32)))
     (close-ctrl controller)
+    (define msg (malloc (ctype-sizeof _MSG) 'atomic))
     (let loop ([deadline (+ (current-inexact-milliseconds) 200)])
-      (define msg (malloc (ctype-sizeof _MSG) 'atomic))
       (when (PeekMessageW msg #f 0 0 PM_REMOVE)
         (TranslateMessage msg)
         (DispatchMessageW msg))
@@ -1037,14 +1044,8 @@
   ;; PeekMessage pump.
   (define (do-init)
     (with-handlers ([exn:fail? (lambda (e) (set-box! (win:webview-error-box wv) e))])
-      (define wc
-        (cast (malloc (ctype-sizeof _WNDCLASSEXW) 'raw _pointer) _pointer _WNDCLASSEXW-pointer))
-      (memset wc 0 (ctype-sizeof _WNDCLASSEXW))
-      (set-WNDCLASSEXW-cbSize! wc (ctype-sizeof _WNDCLASSEXW))
-      (set-WNDCLASSEXW-lpfnWndProc! wc wndproc-cptr)
-      (set-WNDCLASSEXW-hInstance! wc instance)
-      (set-WNDCLASSEXW-lpszClassName! wc class-name)
-      ;; Class icons are shared (LR_SHARED), so Windows owns their lifetime.
+      ;; RegisterClassExW borrows the WNDCLASSEXW only for the call.
+      ;; The process-lifetime class name and WndProc are retained separately.
       (define small-icon-size
         (if GetSystemMetrics
             (GetSystemMetrics SM_CXSMICON)
@@ -1057,9 +1058,21 @@
                            (GetSystemMetrics SM_CYSMICON)
                            16)
                        LR_SHARED))
-      (set-WNDCLASSEXW-hIcon! wc big-icon)
-      (set-WNDCLASSEXW-hIconSm! wc small-icon)
-      (RegisterClassExW wc)
+      (define wc
+        (cast (malloc (ctype-sizeof _WNDCLASSEXW) 'raw _pointer) _pointer _WNDCLASSEXW-pointer))
+      (dynamic-wind
+       void
+       (lambda ()
+         (memset wc 0 (ctype-sizeof _WNDCLASSEXW))
+         (set-WNDCLASSEXW-cbSize! wc (ctype-sizeof _WNDCLASSEXW))
+         (set-WNDCLASSEXW-lpfnWndProc! wc wndproc-cptr)
+         (set-WNDCLASSEXW-hInstance! wc instance)
+         (set-WNDCLASSEXW-lpszClassName! wc class-name)
+         ;; Class icons are shared (LR_SHARED), so Windows owns their lifetime.
+         (set-WNDCLASSEXW-hIcon! wc big-icon)
+         (set-WNDCLASSEXW-hIconSm! wc small-icon)
+         (RegisterClassExW wc))
+       (lambda () (free wc)))
       (unless big-icon
         (log "warning: no APPLICATION icon group in the executable; window uses the default icon"))
 
@@ -1101,11 +1114,12 @@
                (bitwise-and hr #xffffffff)))
 
       ;; Pump until the controller callback signals ready (or timeout).
+      ;; One scratch MSG per pump, not one allocation per polling iteration.
+      (define msg (malloc (ctype-sizeof _MSG) 'atomic))
       (let loop ([deadline (+ (current-inexact-milliseconds) 15000)])
         (unless (or (unbox (win:webview-ready?-box wv))
                     (unbox (win:webview-error-box wv))
                     (> (current-inexact-milliseconds) deadline))
-          (define msg (malloc (ctype-sizeof _MSG) 'atomic))
           (when (PeekMessageW msg #f 0 0 PM_REMOVE)
             (TranslateMessage msg)
             (DispatchMessageW msg))
@@ -1132,20 +1146,21 @@
   ;; Spawn a thread for the ongoing message pump. Deliveries ride the same
   ;; loop: PostWebMessageAsJson from the thread that services this window.
   (define (pump-loop)
-    (unless (unbox (win:webview-closed?-box wv))
-      (define msg (malloc (ctype-sizeof _MSG) 'atomic))
-      (when (PeekMessageW msg #f 0 0 PM_REMOVE)
-        (TranslateMessage msg)
-        (DispatchMessageW msg))
-      ;; The same discipline as WKWebView: never invoke the blocking
-      ;; transport inbox from a COM callback stack.
-      (when (and native-transport (not (unbox (win:webview-closed?-box wv))))
-        (for ([raw (in-list (native-transport-take-deferred! native-transport))]
-              #:break (unbox (win:webview-closed?-box wv)))
-          (native-transport-message! native-transport raw)))
-      (drain-deliveries! wv)
-      (sleep 0.01)
-      (pump-loop)))
+    (define msg (malloc (ctype-sizeof _MSG) 'atomic))
+    (let loop ()
+      (unless (unbox (win:webview-closed?-box wv))
+        (when (PeekMessageW msg #f 0 0 PM_REMOVE)
+          (TranslateMessage msg)
+          (DispatchMessageW msg))
+        ;; The same discipline as WKWebView: never invoke the blocking
+        ;; transport inbox from a COM callback stack.
+        (when (and native-transport (not (unbox (win:webview-closed?-box wv))))
+          (for ([raw (in-list (native-transport-take-deferred! native-transport))]
+                #:break (unbox (win:webview-closed?-box wv)))
+            (native-transport-message! native-transport raw)))
+        (drain-deliveries! wv)
+        (sleep 0.01)
+        (loop))))
   (set-win:webview-thread! wv (thread pump-loop))
   wv)
 
