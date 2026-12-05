@@ -223,6 +223,82 @@
   (send-menu! 1)
   (check! "menu: removed callback no longer dispatches" (= new-count before-removal)))
 
+;; Windows resource soak, enabled in the Windows E2E job.
+;; For local runs set GLAZE_WINDOWS_MENU_SOAK=1 on a quiet desktop.
+;; IsMenu checks detached native handles directly; GetGuiResources samples
+;; process-wide USER objects, not private bytes or the WebView2 child heap.
+(when (and (eq? (system-type 'os) 'windows)
+           (equal? (getenv "GLAZE_WINDOWS_MENU_SOAK") "1"))
+  (define user32 (ffi-lib "user32"))
+  (define kernel32 (ffi-lib "kernel32"))
+  (define GetMenu (get-ffi-obj "GetMenu" user32 (_fun _pointer -> _pointer)))
+  (define IsMenu (get-ffi-obj "IsMenu" user32 (_fun _pointer -> _bool)))
+  (define GetCurrentProcess
+    (get-ffi-obj "GetCurrentProcess" kernel32 (_fun -> _pointer)))
+  (define GetGuiResources
+    (get-ffi-obj "GetGuiResources" user32 (_fun _pointer _uint -> _uint)))
+  (define hwnd
+    ((dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd)
+     (webview-handle wv)))
+  (define process (GetCurrentProcess))
+  (define (user-objects) (GetGuiResources process 1)) ; GR_USEROBJECTS
+  (define (install-menu! n)
+    (webview-set-menu!
+     wv
+     (list (make-menu (format "Soak ~a" n)
+                      (list (make-menu-item "One")
+                            (make-menu-item "Two")
+                            (make-menu-item "Three"))))))
+  (dynamic-wind
+   void
+   (lambda ()
+     ;; Warm up native menu machinery before taking the baseline.
+     (for ([i (in-range 10)]) (install-menu! i))
+     (define before (user-objects))
+     (define peak before)
+     (define detached-ok? #t)
+     (define samples-ok? (positive? before))
+     (define rollback-ok? #t)
+     (define (sample!)
+       (define count (user-objects))
+       (unless (positive? count)
+         (set! samples-ok? #f))
+       (set! peak (max peak count)))
+     (for ([i (in-range 200)])
+       (define previous (GetMenu hwnd))
+       (install-menu! i)
+       (define current (GetMenu hwnd))
+       (unless (and previous current (IsMenu current) (not (IsMenu previous)))
+         (set! detached-ok? #f))
+       (sample!)
+       ;; Exercise failure after a native submenu has been allocated.
+       ;; The installed menu must survive and the failed construction
+       ;; must not leave its temporary USER objects behind.
+       (when (zero? (modulo i 5))
+         (define rejected?
+           (with-handlers ([exn:fail? (lambda (_) #t)])
+             (webview-set-menu!
+              wv (list (make-menu "Partial" (list (make-menu-item "Action"))) 'invalid-menu))
+             #f))
+         (define retained (GetMenu hwnd))
+         (unless (and rejected? retained current
+                      (= (cast retained _pointer _uintptr)
+                         (cast current _pointer _uintptr))
+                      (IsMenu retained))
+           (set! rollback-ok? #f))
+         (sample!)))
+     (define after (user-objects))
+     (log (format "menu soak: USER objects baseline=~a peak=~a final=~a"
+                  before peak after))
+     (check! "menu soak: 200 detached handles destroyed" detached-ok?)
+     (check! "menu soak: 40 failed replacements retain installed handle" rollback-ok?)
+     (check! "menu soak: USER object sampling available" (and samples-ok? (positive? after)))
+     ;; Process-wide noise can add a few unrelated USER objects; this is
+     ;; a bounded-growth gate rather than an exact per-menu object count.
+     (check! "menu soak: bounded USER object growth"
+             (and samples-ok? (positive? after) (<= (- peak before) 16) (<= (- after before) 8))))
+   (lambda () (webview-set-menu! wv '()))))
+
 ;; Exercise the appearance request contract independently of page styling.
 (check! "appearance: defaults to system" (eq? (webview-appearance wv) 'system))
 (when (eq? (system-type 'os) 'macosx)
