@@ -46,6 +46,7 @@
          racket/string
          racket/tcp
          ffi/unsafe
+         ffi/unsafe/atomic
          glaze/api
          glaze/api-macros
          glaze/app
@@ -138,6 +139,8 @@
 (printf "[e2e] server up on ~a, backend-supported?=~a\n" port (webview-supported?))
 
 (define closed? (box #f))
+(define close-count 0)
+(define close-atomic? #f)
 (define state-path (make-temporary-file "glaze-window-state-e2e-~a.json"))
 (define wv
   (open-window (format "http://127.0.0.1:~a/" port)
@@ -145,7 +148,10 @@
                #:width 640
                #:height 480
                #:window-state state-path
-               #:on-close (lambda () (set-box! closed? #t))))
+               #:on-close (lambda ()
+                            (set! close-count (add1 close-count))
+                            (set! close-atomic? (in-atomic-mode?))
+                            (set-box! closed? #t))))
 (check! "open: open-window returns webview" (webview? wv))
 (unless (webview? wv)
   (printf "[e2e] backend unavailable on this host — FAIL\n")
@@ -475,7 +481,21 @@
 (check! "navigation policy: foreign Host refused" (equal? foreign-status 403))
 (check! "navigation policy: loopback Host served" (equal? loopback-status 200))
 
-(webview-close wv)
+(cond
+  [(eq? (system-type 'os) 'windows)
+   (define SendMessageW
+     (get-ffi-obj "SendMessageW" (ffi-lib "user32") (_fun _pointer _uint _uintptr _intptr -> _intptr)))
+   (define hwnd
+     ((dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd) (webview-handle wv)))
+   ;; Both requests are delivered on a native callback stack. The pump
+   ;; must own the eventual close, invoking the application only once.
+   (SendMessageW hwnd #x0010 0 0)
+   (SendMessageW hwnd #x0010 0 0)
+   (check! "close: Windows WM_CLOSE reaches deferred teardown"
+           (wait-until (lambda () (and (unbox closed?) (webview-closed? wv)))))
+   (check! "close: Windows on-close runs outside atomic mode" (not close-atomic?))
+   (check! "close: Windows repeated WM_CLOSE fires callback once" (= close-count 1))]
+  [else (webview-close wv)])
 (sleep 0.5)
 (check! "close: on-close fired" (unbox closed?))
 (check! "appearance: closed window reports closed" (webview-closed? wv))
