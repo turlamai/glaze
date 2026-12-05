@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.20.0] - Release date pending
+## [0.20.0] - 2026-12-05
 
 ### Runtime reliability fixes
 
