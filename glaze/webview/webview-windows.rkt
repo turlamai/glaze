@@ -74,7 +74,8 @@
          closed?
          win:webview?
          win:webview-hwnd
-         win:live-event-handler-count)
+         win:live-event-handler-count
+         win:live-completion-handler-count)
 
 (define-runtime-path here ".")
 (define loader-path (build-path here ".." "native" (webview2-loader-subdir) "WebView2Loader"))
@@ -247,101 +248,94 @@
 
 ;; ---- COM handler objects (hand-built vtable; function pointers kept alive) ----
 (define handler-table (make-hasheq))
-(define (make-com-handler iid on-invoke)
-  (define (qi self in-iid out)
-    (define incoming (ptr->bytes in-iid 16))
-    (cond
-      [(or (bytes=? incoming iid) (bytes=? incoming IID-IUnknown))
-       (ptr-set! out _pointer 0 self)
-       S_OK]
-      [else
-       (ptr-set! out _pointer 0 #f)
-       E_NOINTERFACE]))
-  (define (addref self)
-    2)
-  (define (release self)
-    1)
-  (define (invoke self errcode result)
-    (on-invoke errcode result)
-    S_OK)
-  (define fn-qi (function-ptr qi (_fun _pointer _pointer _pointer -> _int32)))
-  (define fn-add (function-ptr addref (_fun _pointer -> _uint32)))
-  (define fn-rel (function-ptr release (_fun _pointer -> _uint32)))
-  (define fn-inv (function-ptr invoke (_fun _pointer _int32 _pointer -> _int32)))
-  (define vt (malloc (* 4 (ctype-sizeof _pointer)) _pointer 'raw))
-  (ptr-set! vt _pointer 0 fn-qi)
-  (ptr-set! vt _pointer 1 fn-add)
-  (ptr-set! vt _pointer 2 fn-rel)
-  (ptr-set! vt _pointer 3 fn-inv)
-  (define obj (malloc (ctype-sizeof _pointer) _pointer 'raw))
-  (ptr-set! obj _pointer 0 vt)
-  (hash-set! handler-table obj (list fn-qi fn-add fn-rel fn-inv))
-  obj)
-
-;; Long-lived event handlers share a process-lifetime vtable. Only the
+;; Event and completion handlers use shared process-lifetime vtables. Only the
 ;; per-object state and one pointer-sized native allocation are retired.
 ;; Unlike the old per-object function pointers, the executing trampoline
 ;; cannot disappear when Release reaches zero.
-(struct event-handler-state (iid invoke ref))
-(define event-handlers (make-hash))
+(struct shared-handler-state (kind iid invoke ref))
+(define shared-handlers (make-hash))
 ;; Backend-only diagnostic for the native E2E lifecycle gate.
-(define (win:live-event-handler-count) (hash-count event-handlers))
-(define event-retirements (make-com-retirement-queue))
-(define (event-handler-key obj) (cast obj _pointer _uintptr))
-(define (event-handler-state-of obj) (hash-ref event-handlers (event-handler-key obj)))
-(define (event-qi self in-iid out)
-  (define state (event-handler-state-of self))
+(define (live-handler-count kind)
+  (for/sum ([state (in-hash-values shared-handlers)]
+            #:when (eq? kind (shared-handler-state-kind state)))
+    1))
+(define (win:live-event-handler-count) (live-handler-count 'event))
+(define (win:live-completion-handler-count) (live-handler-count 'completion))
+(define shared-retirements (make-com-retirement-queue))
+(define (shared-handler-key obj) (cast obj _pointer _uintptr))
+(define (shared-handler-state-of obj) (hash-ref shared-handlers (shared-handler-key obj)))
+(define (shared-qi self in-iid out)
+  (define state (shared-handler-state-of self))
   (define incoming (ptr->bytes in-iid 16))
   (cond
-    [(or (bytes=? incoming (event-handler-state-iid state)) (bytes=? incoming IID-IUnknown))
-     (com-ref-retain! (event-handler-state-ref state))
+    [(or (bytes=? incoming (shared-handler-state-iid state)) (bytes=? incoming IID-IUnknown))
+     (com-ref-retain! (shared-handler-state-ref state))
      (ptr-set! out _pointer 0 self)
      S_OK]
     [else
      (ptr-set! out _pointer 0 #f)
      E_NOINTERFACE]))
-(define (event-addref self)
-  (com-ref-retain! (event-handler-state-ref (event-handler-state-of self))))
-(define (event-release self)
-  (define count (com-ref-release! (event-handler-state-ref (event-handler-state-of self))))
+(define (shared-addref self)
+  (com-ref-retain! (shared-handler-state-ref (shared-handler-state-of self))))
+(define (shared-release self)
+  (define count (com-ref-release! (shared-handler-state-ref (shared-handler-state-of self))))
   ;; The shared vtable and its callbacks are permanently rooted. No code
   ;; accesses self after retiring its data, so freeing just that allocation
   ;; here is equivalent to a native COM object's final Release/delete this.
-  (com-retirement-drain! event-retirements)
+  (com-retirement-drain! shared-retirements)
   count)
-(define (event-invoke self sender args)
-  (define state (event-handler-state-of self))
+(define (shared-invoke self arg1 arg2)
+  (define state (shared-handler-state-of self))
   (dynamic-wind
    void
    (lambda ()
      (with-handlers ([exn:fail? (lambda (e)
-                                  (log "event callback failed: ~a" (exn-message e))
+                                  (log "COM callback failed: ~a" (exn-message e))
                                   (- #x80004005 #x100000000))])
-       (call-with-com-ref (event-handler-state-ref state)
-                          (lambda () ((event-handler-state-invoke state) sender args) S_OK))))
-   (lambda () (com-retirement-drain! event-retirements))))
+       (call-with-com-ref (shared-handler-state-ref state)
+                          (lambda ()
+                            ((shared-handler-state-invoke state) arg1 arg2)
+                            S_OK))))
+   (lambda () (com-retirement-drain! shared-retirements))))
 ;; Invoke(self, sender, args) has two pointer arguments, unlike the
 ;; initialization callbacks' (self, HRESULT, result) signature.
-(define event-fn-qi (function-ptr event-qi (_fun _pointer _pointer _pointer -> _int32)))
-(define event-fn-add (function-ptr event-addref (_fun _pointer -> _uint32)))
-(define event-fn-rel (function-ptr event-release (_fun _pointer -> _uint32)))
-(define event-fn-inv (function-ptr event-invoke (_fun _pointer _pointer _pointer -> _int32)))
-(define event-vtable (malloc (* 4 (ctype-sizeof _pointer)) _pointer 'raw))
-(for ([fn (in-list (list event-fn-qi event-fn-add event-fn-rel event-fn-inv))]
-      [i (in-naturals)])
-  (ptr-set! event-vtable _pointer i fn))
+(define shared-fn-qi (function-ptr shared-qi (_fun _pointer _pointer _pointer -> _int32)))
+(define shared-fn-add (function-ptr shared-addref (_fun _pointer -> _uint32)))
+(define shared-fn-rel (function-ptr shared-release (_fun _pointer -> _uint32)))
+(define event-fn-inv (function-ptr shared-invoke (_fun _pointer _pointer _pointer -> _int32)))
+(define completion-fn-inv (function-ptr shared-invoke (_fun _pointer _int32 _pointer -> _int32)))
+(define (make-handler-vtable invoke-fn)
+  (define vt (malloc (* 4 (ctype-sizeof _pointer)) _pointer 'raw))
+  (for ([fn (in-list (list shared-fn-qi shared-fn-add shared-fn-rel invoke-fn))]
+        [i (in-naturals)])
+    (ptr-set! vt _pointer i fn))
+  vt)
+(define event-vtable (make-handler-vtable event-fn-inv))
+(define completion-vtable (make-handler-vtable completion-fn-inv))
+
+(define (make-shared-handler kind iid invoke vtable)
+  (define obj (malloc (ctype-sizeof _pointer) _pointer 'raw))
+  (define key (shared-handler-key obj))
+  (define ref
+    (make-com-ref shared-retirements
+                  (lambda ()
+                    (hash-remove! shared-handlers key)
+                    (free obj))))
+  (ptr-set! obj _pointer 0 vtable)
+  (hash-set! shared-handlers key (shared-handler-state kind iid invoke ref))
+  obj)
 
 (define (make-com-event-handler iid on-event)
-  (define obj (malloc (ctype-sizeof _pointer) _pointer 'raw))
-  (define key (event-handler-key obj))
-  (define ref
-    (make-com-ref event-retirements
-                  (lambda ()
-                    (hash-remove! event-handlers key)
-                    (free obj))))
-  (ptr-set! obj _pointer 0 event-vtable)
-  (hash-set! event-handlers key (event-handler-state iid on-event ref))
-  obj)
+  (make-shared-handler 'event iid on-event event-vtable))
+(define (make-com-handler iid on-invoke)
+  (make-shared-handler 'completion iid on-invoke completion-vtable))
+
+;; A COM method receives a borrowed [in] pointer; if it stores that
+;; pointer for asynchronous use, it must AddRef its own reference.
+;; Never leave the initial reference alive until completion, since a
+;; rejected request may never call Invoke.
+(define (call-with-owned-handler handler proc)
+  (dynamic-wind void (lambda () (proc handler)) (lambda () (shared-release handler))))
 
 ;; Registration borrows the caller's reference; WebView2 retains its own
 ;; on success and releases it on Controller.Close. Always release the
@@ -357,7 +351,7 @@
      (define-values (hr _token) (add cwv handler))
      (when (negative? hr)
        (error 'open-webview "event registration slot ~a failed: 0x~x" idx (bitwise-and hr #xffffffff))))
-   (lambda () (event-release handler))))
+   (lambda () (shared-release handler))))
 
 ;; ---- Environment options object (hand-built COM, glaze#143) ----
 ;; The bundled WebView2Loader.dll does not export
@@ -959,7 +953,7 @@
     (if native-transport
         (native-origin-url url)
         url))
-  (define ctrl-handler
+  (define (make-ctrl-handler)
     (make-com-handler
      IID-CtrlHandler
      (lambda (errcode controller)
@@ -1061,7 +1055,7 @@
   ;; env handler: immediately CreateController. The environment is AddRef'd
   ;; and shared with the controller callback (CreateWebResourceResponse
   ;; needs it to build scheme responses).
-  (define env-handler
+  (define (make-env-handler)
     (make-com-handler
      IID-EnvHandler
      (lambda (errcode env)
@@ -1081,7 +1075,11 @@
           (set-win:webview-environment! wv env)
           (define create-ctrl
             (cast (vtfn env 3) _fpointer (_fun _pointer _pointer _pointer -> _int32)))
-          (define hr (create-ctrl env (unbox (win:webview-hwnd-box wv)) ctrl-handler))
+          (define hr
+            (call-with-owned-handler
+             (make-ctrl-handler)
+             (lambda (handler)
+               (create-ctrl env (unbox (win:webview-hwnd-box wv)) handler))))
           (unless (= hr S_OK)
             (set-box! (win:webview-error-box wv)
                       (exn:fail (format "open-webview: CreateController request failed: 0x~x"
@@ -1155,7 +1153,11 @@
         (and (allow-programmatic-playback?)
              CoTaskMemAlloc
              (make-environment-options "--autoplay-policy=no-user-gesture-required")))
-      (define hr (CreateCoreWebView2EnvironmentWithOptions #f data-folder env-options env-handler))
+      (define hr
+        (call-with-owned-handler
+         (make-env-handler)
+         (lambda (handler)
+           (CreateCoreWebView2EnvironmentWithOptions #f data-folder env-options handler))))
       (unless (= (bitwise-and hr #xffffffff) 0)
         (error 'open-webview
                "CreateCoreWebView2Environment failed: 0x~x"
@@ -1167,6 +1169,7 @@
       (let loop ([deadline (+ (current-inexact-milliseconds) 15000)])
         (unless (or (unbox (win:webview-ready?-box wv))
                     (unbox (win:webview-error-box wv))
+                    (unbox (win:webview-closed?-box wv))
                     (> (current-inexact-milliseconds) deadline))
           (when (PeekMessageW msg #f 0 0 PM_REMOVE)
             (TranslateMessage msg)
@@ -1176,7 +1179,7 @@
 
   (do-init)
   (define init-error (unbox (win:webview-error-box wv)))
-  (when (or init-error (not (unbox (win:webview-ready?-box wv))))
+  (when (or init-error (unbox (win:webview-closed?-box wv)) (not (unbox (win:webview-ready?-box wv))))
     ;; Mark closed before teardown so late E_ABORT callbacks are harmless.
     ;; Failed creation must not invoke the application's normal on-close.
     (set-box! (win:webview-closed?-box wv) #t)
