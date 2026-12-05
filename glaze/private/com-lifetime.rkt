@@ -2,9 +2,10 @@
 
 ;; Pure ownership model for STA-bound COM callback objects. No Windows DLL
 ;; dependencies, so all desktop CI targets can exercise it. A zero count
-;; retires an object; native storage must not be freed on its Release stack.
-;; The backend must drain only at a verified native-call/pump boundary on
-;; the owning apartment, never from a nested callback or another thread.
+;; retires an object; per-object executable trampolines must not be freed
+;; on their own callback stack. Drain on the owning apartment at a safe
+;; boundary. Shared process-lifetime trampolines may retire only their
+;; per-object data after its last use, without freeing executing code.
 
 (provide make-com-retirement-queue
          com-retirement-pending?

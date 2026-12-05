@@ -73,7 +73,8 @@
          set-menu!
          closed?
          win:webview?
-         win:webview-hwnd)
+         win:webview-hwnd
+         win:live-event-handler-count)
 
 (define-runtime-path here ".")
 (define loader-path (build-path here ".." "native" (webview2-loader-subdir) "WebView2Loader"))
@@ -283,6 +284,8 @@
 ;; cannot disappear when Release reaches zero.
 (struct event-handler-state (iid invoke ref))
 (define event-handlers (make-hash))
+;; Backend-only diagnostic for the native E2E lifecycle gate.
+(define (win:live-event-handler-count) (hash-count event-handlers))
 (define event-retirements (make-com-retirement-queue))
 (define (event-handler-key obj) (cast obj _pointer _uintptr))
 (define (event-handler-state-of obj) (hash-ref event-handlers (event-handler-key obj)))

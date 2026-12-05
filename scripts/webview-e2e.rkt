@@ -634,6 +634,10 @@
 
 (define nt (start-native-transport #:api nt-routes #:events conf-bus #:public-dir nt-dir))
 (define nt-closed? (box #f))
+(define windows-handler-count
+  (and (eq? (system-type 'os) 'windows)
+       (dynamic-require 'glaze/webview/webview-windows 'win:live-event-handler-count)))
+(define handlers-before (and windows-handler-count (windows-handler-count)))
 (define ntw
   (open-webview (native-app-origin)
                 #:title "glaze e2e native"
@@ -642,6 +646,9 @@
                 #:native-transport nt
                 #:on-close (lambda () (set-box! nt-closed? #t))))
 (check! "open: native window opens" (webview? ntw))
+(when windows-handler-count
+  (check! "open: native bridge owns two event handlers"
+          (= (windows-handler-count) (+ handlers-before 2))))
 (define nt-url-ok?
   (wait-until (lambda ()
                 (and (webview-url ntw) (string-prefix? (webview-url ntw) (native-app-origin))))))
@@ -694,7 +701,9 @@
   (webview-close ntw)
   (check! "close: repeated Windows native close is safe" (webview-closed? ntw))
   (check! "close: repeated Windows close leaves title unavailable" (not (webview-title ntw)))
-  (check! "close: repeated Windows close leaves URL unavailable" (not (webview-url ntw))))
+  (check! "close: repeated Windows close leaves URL unavailable" (not (webview-url ntw)))
+  (check! "close: native event handler count returns to baseline"
+          (wait-until (lambda () (= (windows-handler-count) handlers-before)) 5)))
 (define sd1-thread (thread (lambda () (native-transport-shutdown! nt))))
 (check! "teardown: shutdown returns promptly" (sync/timeout 10 sd1-thread))
 (define stats-after-shutdown (native-transport-stats nt))
