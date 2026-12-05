@@ -22,9 +22,9 @@
 ;; nothing. If you extend this file, verify every new vtable slot against
 ;; the SDK header, not against "neighboring" interfaces.
 ;;
-;; Object lifetime: the controller and CoreWebView2 interfaces are AddRef'd
-;; inside the controller callback and kept in the handle, so Navigate /
-;; title / url work after the init callbacks complete. All calls stay on
+;; Object lifetime: retain borrowed callback interfaces and adopt the owned
+;; get_CoreWebView2 result. Release each owned reference at teardown, so
+;; Navigate / title / url work only while the handle is live. All calls stay on
 ;; the single Racket OS thread (the STA the environment was created on).
 ;;
 ;; FFI findings (verified, reusable):
@@ -558,6 +558,7 @@
 (struct win:webview
         (hwnd-box [controller-box #:mutable]
                   [cwv-box #:mutable]
+                  [environment #:mutable]
                   [url #:mutable]
                   ready?-box
                   error-box
@@ -670,17 +671,37 @@
 ;; ParentWindow 21/22, NotifyParentWindowPositionChanged 23, Close 24).
 (define (teardown-controller! wv)
   (define controller (win:webview-controller-box wv))
-  (when controller
-    (define close-ctrl (cast (vtfn controller 24) _fpointer (_fun _pointer -> _int32)))
-    (close-ctrl controller)
-    (define msg (malloc (ctype-sizeof _MSG) 'atomic))
-    (let loop ([deadline (+ (current-inexact-milliseconds) 200)])
-      (when (PeekMessageW msg #f 0 0 PM_REMOVE)
-        (TranslateMessage msg)
-        (DispatchMessageW msg))
-      (when (< (current-inexact-milliseconds) deadline)
-        (sleep 0.01)
-        (loop deadline)))))
+  (define cwv (win:webview-cwv-box wv))
+  (define env (win:webview-environment wv))
+  ;; Detach before Close, which can re-enter the message pump. Event
+  ;; callbacks check closed? before touching their borrowed wiring.
+  (set-win:webview-controller-box! wv #f)
+  (set-win:webview-cwv-box! wv #f)
+  (set-win:webview-environment! wv #f)
+  (dynamic-wind
+   void
+   (lambda ()
+     (when controller
+       (define close-ctrl (cast (vtfn controller 24) _fpointer (_fun _pointer -> _int32)))
+       (close-ctrl controller)
+       (define msg (malloc (ctype-sizeof _MSG) 'atomic))
+       (let loop ([deadline (+ (current-inexact-milliseconds) 200)])
+         (when (PeekMessageW msg #f 0 0 PM_REMOVE)
+           (TranslateMessage msg)
+           (DispatchMessageW msg))
+         (when (< (current-inexact-milliseconds) deadline)
+           (sleep 0.01)
+           (loop deadline)))))
+   (lambda ()
+     ;; Each interface owns exactly one reference, independently of the
+     ;; others. Release in dependency order even if teardown raises.
+     (dynamic-wind
+      void
+      (lambda () (release-com! cwv))
+      (lambda ()
+        (dynamic-wind void
+                      (lambda () (release-com! controller))
+                      (lambda () (release-com! env))))))))
 
 ;; COM out-param call helpers: always surface the HRESULT.
 (define (call-with-out obj idx)
@@ -872,6 +893,7 @@
     (win:webview (box #f)
                  #f
                  #f
+                 #f
                  url
                  (box #f)
                  (box #f)
@@ -930,7 +952,7 @@
                                               (bitwise-and hr #xffffffff))
                                       (current-continuation-marks))))
                 (let ()
-                  (addref cwv)
+                  ;; get_CoreWebView2 supplies an owned out reference.
                   (set-win:webview-cwv-box! wv cwv)
                   ;; Size the WebView to the client area (put_Bounds = 6);
                   ;; without this the controller keeps default bounds.
@@ -944,7 +966,7 @@
                   ;; navigation, so the page never touches a TCP port.
                   (when native-transport
                     (trace "native: registering handlers")
-                    (define wiring (native-wiring native-transport (unbox env-box)))
+                    (define wiring (native-wiring native-transport (win:webview-environment wv)))
                     ;; AddScriptToExecuteOnDocumentCreated(script,
                     ;; handler) — the completion handler is a third [in]
                     ;; parameter (nullable); omitting it made WebView2 read
@@ -959,7 +981,8 @@
                     (define wrr-handler
                       (make-com-event-handler IID-WebResourceHandler
                                               (lambda (_sender args)
-                                                (win-scheme-serve! wiring args))))
+                                                (unless (unbox (win:webview-closed?-box wv))
+                                                  (win-scheme-serve! wiring args)))))
                     (trace "native: script+filter done")
                     (define add-wrr
                       (cast (vtfn cwv 55)
@@ -977,7 +1000,8 @@
                     (define wmr-handler
                       (make-com-event-handler IID-WebMessageHandler
                                               (lambda (_sender args)
-                                                (win-handle-message! wiring args))))
+                                                (unless (unbox (win:webview-closed?-box wv))
+                                                  (win-handle-message! wiring args)))))
                     (define add-wmr
                       (cast (vtfn cwv 34)
                             _fpointer
@@ -1012,7 +1036,6 @@
   ;; env handler: immediately CreateController. The environment is AddRef'd
   ;; and shared with the controller callback (CreateWebResourceResponse
   ;; needs it to build scheme responses).
-  (define env-box (box #f))
   (define env-handler
     (make-com-handler
      IID-EnvHandler
@@ -1030,7 +1053,7 @@
          [else
           (define addref (cast (vtfn env 1) _fpointer (_fun _pointer -> _uint32)))
           (addref env)
-          (set-box! env-box env)
+          (set-win:webview-environment! wv env)
           (define create-ctrl
             (cast (vtfn env 3) _fpointer (_fun _pointer _pointer _pointer -> _int32)))
           (define hr (create-ctrl env (unbox (win:webview-hwnd-box wv)) ctrl-handler))
@@ -1134,9 +1157,10 @@
     (set-box! (win:webview-closed?-box wv) #t)
     (define hwnd (unbox (win:webview-hwnd-box wv)))
     (when hwnd
-      (hash-remove! wndprocs (cast hwnd _pointer _uintptr))
-      (with-handlers ([exn:fail? (lambda (e) (log "startup teardown: ~a" (exn-message e)))])
-        (teardown-controller! wv))
+      (hash-remove! wndprocs (cast hwnd _pointer _uintptr)))
+    (with-handlers ([exn:fail? (lambda (e) (log "startup teardown: ~a" (exn-message e)))])
+      (teardown-controller! wv))
+    (when hwnd
       (DestroyWindow-maybe hwnd)
       (set-box! (win:webview-hwnd-box wv) #f))
     (if init-error
