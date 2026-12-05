@@ -50,6 +50,7 @@
          racket/runtime-path
          "../native-transport.rkt"
          "../tray/tray-protocol.rkt"
+         "../private/com-lifetime.rkt"
          "../private/win-stdio.rkt"
          "../private/win32-arch.rkt"
          "../private/windows-capture.rkt")
@@ -276,43 +277,84 @@
   (hash-set! handler-table obj (list fn-qi fn-add fn-rel fn-inv))
   obj)
 
-;; Event handlers have a different Invoke signature than the init
-;; callbacks: Invoke(self, sender, args) with TWO pointers. The init
-;; handler's _int32 second-argument annotation would truncate a 64-bit
-;; pointer, so event handlers get their own constructor.
+;; Long-lived event handlers share a process-lifetime vtable. Only the
+;; per-object state and one pointer-sized native allocation are retired.
+;; Unlike the old per-object function pointers, the executing trampoline
+;; cannot disappear when Release reaches zero.
+(struct event-handler-state (iid invoke ref))
+(define event-handlers (make-hash))
+(define event-retirements (make-com-retirement-queue))
+(define (event-handler-key obj) (cast obj _pointer _uintptr))
+(define (event-handler-state-of obj) (hash-ref event-handlers (event-handler-key obj)))
+(define (event-qi self in-iid out)
+  (define state (event-handler-state-of self))
+  (define incoming (ptr->bytes in-iid 16))
+  (cond
+    [(or (bytes=? incoming (event-handler-state-iid state)) (bytes=? incoming IID-IUnknown))
+     (com-ref-retain! (event-handler-state-ref state))
+     (ptr-set! out _pointer 0 self)
+     S_OK]
+    [else
+     (ptr-set! out _pointer 0 #f)
+     E_NOINTERFACE]))
+(define (event-addref self)
+  (com-ref-retain! (event-handler-state-ref (event-handler-state-of self))))
+(define (event-release self)
+  (define count (com-ref-release! (event-handler-state-ref (event-handler-state-of self))))
+  ;; The shared vtable and its callbacks are permanently rooted. No code
+  ;; accesses self after retiring its data, so freeing just that allocation
+  ;; here is equivalent to a native COM object's final Release/delete this.
+  (com-retirement-drain! event-retirements)
+  count)
+(define (event-invoke self sender args)
+  (define state (event-handler-state-of self))
+  (dynamic-wind
+   void
+   (lambda ()
+     (with-handlers ([exn:fail? (lambda (e)
+                                  (log "event callback failed: ~a" (exn-message e))
+                                  (- #x80004005 #x100000000))])
+       (call-with-com-ref (event-handler-state-ref state)
+                          (lambda () ((event-handler-state-invoke state) sender args) S_OK))))
+   (lambda () (com-retirement-drain! event-retirements))))
+;; Invoke(self, sender, args) has two pointer arguments, unlike the
+;; initialization callbacks' (self, HRESULT, result) signature.
+(define event-fn-qi (function-ptr event-qi (_fun _pointer _pointer _pointer -> _int32)))
+(define event-fn-add (function-ptr event-addref (_fun _pointer -> _uint32)))
+(define event-fn-rel (function-ptr event-release (_fun _pointer -> _uint32)))
+(define event-fn-inv (function-ptr event-invoke (_fun _pointer _pointer _pointer -> _int32)))
+(define event-vtable (malloc (* 4 (ctype-sizeof _pointer)) _pointer 'raw))
+(for ([fn (in-list (list event-fn-qi event-fn-add event-fn-rel event-fn-inv))]
+      [i (in-naturals)])
+  (ptr-set! event-vtable _pointer i fn))
+
 (define (make-com-event-handler iid on-event)
-  (define (qi self in-iid out)
-    (define incoming (ptr->bytes in-iid 16))
-    (cond
-      ;; WebView2 queries the handler (at least for IUnknown) when the
-      ;; listener is registered; answering S_OK without writing the out
-      ;; pointer hands it a garbage pointer.
-      [(or (bytes=? incoming iid) (bytes=? incoming IID-IUnknown))
-       (ptr-set! out _pointer 0 self)
-       S_OK]
-      [else
-       (ptr-set! out _pointer 0 #f)
-       E_NOINTERFACE]))
-  (define (addref self)
-    2)
-  (define (release self)
-    1)
-  (define (invoke self sender args)
-    (on-event sender args)
-    S_OK)
-  (define fn-qi (function-ptr qi (_fun _pointer _pointer _pointer -> _int32)))
-  (define fn-add (function-ptr addref (_fun _pointer -> _uint32)))
-  (define fn-rel (function-ptr release (_fun _pointer -> _uint32)))
-  (define fn-inv (function-ptr invoke (_fun _pointer _pointer _pointer -> _int32)))
-  (define vt (malloc (* 4 (ctype-sizeof _pointer)) _pointer 'raw))
-  (ptr-set! vt _pointer 0 fn-qi)
-  (ptr-set! vt _pointer 1 fn-add)
-  (ptr-set! vt _pointer 2 fn-rel)
-  (ptr-set! vt _pointer 3 fn-inv)
   (define obj (malloc (ctype-sizeof _pointer) _pointer 'raw))
-  (ptr-set! obj _pointer 0 vt)
-  (hash-set! handler-table obj (list fn-qi fn-add fn-rel fn-inv))
+  (define key (event-handler-key obj))
+  (define ref
+    (make-com-ref event-retirements
+                  (lambda ()
+                    (hash-remove! event-handlers key)
+                    (free obj))))
+  (ptr-set! obj _pointer 0 event-vtable)
+  (hash-set! event-handlers key (event-handler-state iid on-event ref))
   obj)
+
+;; Registration borrows the caller's reference; WebView2 retains its own
+;; on success and releases it on Controller.Close. Always release the
+;; initial owner, including failed registration.
+(define (register-com-event! cwv idx handler)
+  (dynamic-wind
+   void
+   (lambda ()
+     (define add
+       (cast (vtfn cwv idx)
+             _fpointer
+             (_fun _pointer _pointer (token : (_ptr o _int64)) -> (hr : _int32) -> (values hr token))))
+     (define-values (hr _token) (add cwv handler))
+     (when (negative? hr)
+       (error 'open-webview "event registration slot ~a failed: 0x~x" idx (bitwise-and hr #xffffffff))))
+   (lambda () (event-release handler))))
 
 ;; ---- Environment options object (hand-built COM, glaze#143) ----
 ;; The bundled WebView2Loader.dll does not export
@@ -905,7 +947,7 @@
                  #f))
   (define instance (GetModuleHandleW #f))
 
-  ;; controller callback: AddRef both interfaces into the handle, Navigate,
+  ;; controller callback: retain controller, adopt CoreWebView2, Navigate,
   ;; signal ready. WebView2 refuses top-level navigation to custom schemes
   ;; (the reason Tauri uses http://tauri.localhost on Windows), so the page
   ;; loads from http://glaze.localhost/ and the resource filter intercepts
@@ -918,13 +960,14 @@
     (make-com-handler
      IID-CtrlHandler
      (lambda (errcode controller)
-       (cond
+       (with-handlers ([exn:fail? (lambda (e) (set-box! (win:webview-error-box wv) e))])
+         (cond
          ;; Teardown race (glaze#146): destroying the parent HWND aborts
          ;; in-flight controller work and the runtime delivers E_ABORT
          ;; through this callback. Once the window is marked closed that
          ;; abort is expected teardown, not a creation failure.
          [(unbox (win:webview-closed?-box wv))
-          ;; The callback owns the incoming reference. Close a late successful
+          ;; The callback borrows the incoming reference. Close a late successful
           ;; controller without retaining it or wiring the application bridge.
           (when (and (= errcode S_OK) controller)
             (define close-ctrl (cast (vtfn controller 24) _fpointer (_fun _pointer -> _int32)))
@@ -939,7 +982,7 @@
                                 (current-continuation-marks))))]
          [else
           (let ()
-            ;; AddRef keeps them valid beyond the callback (same STA thread).
+            ;; AddRef retains the borrowed controller beyond the callback.
             (define addref (cast (vtfn controller 1) _fpointer (_fun _pointer -> _uint32)))
             (addref controller)
             (set-win:webview-controller-box! wv controller)
@@ -984,35 +1027,14 @@
                                                 (unless (unbox (win:webview-closed?-box wv))
                                                   (win-scheme-serve! wiring args)))))
                     (trace "native: script+filter done")
-                    (define add-wrr
-                      (cast (vtfn cwv 55)
-                            _fpointer
-                            (_fun _pointer
-                                  _pointer
-                                  (t : (_ptr o _uintptr))
-                                  ->
-                                  (r : _int32)
-                                  ->
-                                  (values r t))))
+                    (register-com-event! cwv 55 wrr-handler)
                     (trace "native: wrr added")
-                    (add-wrr cwv wrr-handler)
-                    (trace "native: wmr registering")
                     (define wmr-handler
                       (make-com-event-handler IID-WebMessageHandler
                                               (lambda (_sender args)
                                                 (unless (unbox (win:webview-closed?-box wv))
                                                   (win-handle-message! wiring args)))))
-                    (define add-wmr
-                      (cast (vtfn cwv 34)
-                            _fpointer
-                            (_fun _pointer
-                                  _pointer
-                                  (t : (_ptr o _uintptr))
-                                  ->
-                                  (r : _int32)
-                                  ->
-                                  (values r t))))
-                    (add-wmr cwv wmr-handler)
+                    (register-com-event! cwv 34 wmr-handler)
                     (native-transport-set-deliver!
                      native-transport
                      (lambda (js)
@@ -1031,7 +1053,7 @@
                      (when devtools?
                        (define od (cast (vtfn cwv 51) _fpointer (_fun _pointer -> _int32)))
                        (od cwv))
-                     (set-box! (win:webview-ready?-box wv) #t)]))))]))))
+                     (set-box! (win:webview-ready?-box wv) #t)]))))])))))
 
   ;; env handler: immediately CreateController. The environment is AddRef'd
   ;; and shared with the controller callback (CreateWebResourceResponse
