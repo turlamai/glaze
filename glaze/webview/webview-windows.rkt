@@ -42,6 +42,7 @@
 ;; is preinstalled on Windows 11.
 
 (require ffi/unsafe
+         ffi/unsafe/atomic
          racket/async-channel
          racket/list
          racket/path
@@ -595,6 +596,7 @@
                   ready?-box
                   error-box
                   closed?-box
+                  close-requested?-box
                   [thread #:mutable]
                   [deliver-queue #:mutable]
                   on-close
@@ -665,11 +667,11 @@
        [(= msg WM_CLOSE)
         (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
         (cond
-          [(and wv (not (unbox (win:webview-closed?-box wv))))
-           (set-box! (win:webview-closed?-box wv) #t)
-           (with-handlers ([exn:fail? (lambda (e)
-                                        ((current-glaze-error-reporter) e "webview:close"))])
-             (finish-close! wv))
+          [wv
+           ;; WndProc is an atomic FFI callback. Do not run on-close,
+           ;; sleep, or pump nested messages on this stack.
+           (unless (unbox (win:webview-closed?-box wv))
+             (set-box! (win:webview-close-requested?-box wv) #t))
            0]
           [else (DefWindowProcW hwnd msg w l)])]
        [(= msg WM_DESTROY)
@@ -918,8 +920,15 @@
   (when native-transport
     (unless (native-transport? native-transport)
       (raise-argument-error 'open-webview "native-transport?" native-transport)))
-  (when CoInitialize
-    (CoInitialize #f))
+  ;; Fail before allocating a window if the caller is not in a compatible
+  ;; STA. S_FALSE is a successful nested initialization, not an error.
+  ;; Apartment shutdown is separate from per-window COM interface release:
+  ;; asynchronous creation can still own callbacks after startup failure.
+  (unless CoInitialize
+    (error 'open-webview "CoInitialize unavailable"))
+  (define init-hr (CoInitialize #f))
+  (when (negative? init-hr)
+    (error 'open-webview "CoInitialize failed: 0x~x" (bitwise-and init-hr #xffffffff)))
 
   (define wv
     (win:webview (box #f)
@@ -927,6 +936,7 @@
                  #f
                  #f
                  url
+                 (box #f)
                  (box #f)
                  (box #f)
                  (box #f)
@@ -1166,6 +1176,7 @@
         (unless (or (unbox (win:webview-ready?-box wv))
                     (unbox (win:webview-error-box wv))
                     (unbox (win:webview-closed?-box wv))
+                    (unbox (win:webview-close-requested?-box wv))
                     (> (current-inexact-milliseconds) deadline))
           (when (PeekMessageW msg #f 0 0 PM_REMOVE)
             (TranslateMessage msg)
@@ -1175,7 +1186,10 @@
 
   (do-init)
   (define init-error (unbox (win:webview-error-box wv)))
-  (when (or init-error (unbox (win:webview-closed?-box wv)) (not (unbox (win:webview-ready?-box wv))))
+  (when (or init-error
+            (unbox (win:webview-closed?-box wv))
+            (unbox (win:webview-close-requested?-box wv))
+            (not (unbox (win:webview-ready?-box wv))))
     ;; Mark closed before teardown so late E_ABORT callbacks are harmless.
     ;; Failed creation must not invoke the application's normal on-close.
     (set-box! (win:webview-closed?-box wv) #t)
@@ -1187,9 +1201,11 @@
     (when hwnd
       (DestroyWindow-maybe hwnd)
       (set-box! (win:webview-hwnd-box wv) #f))
-    (if init-error
-        (raise init-error)
-        (error 'open-webview "WebView2 controller initialization timed out")))
+    (cond
+      [init-error (raise init-error)]
+      [(unbox (win:webview-close-requested?-box wv))
+       (error 'open-webview "WebView2 window closed during initialization")]
+      [else (error 'open-webview "WebView2 controller initialization timed out")]))
 
   ;; Spawn a thread for the ongoing message pump. Deliveries ride the same
   ;; loop: PostWebMessageAsJson from the thread that services this window.
@@ -1200,6 +1216,11 @@
         (when (PeekMessageW msg #f 0 0 PM_REMOVE)
           (TranslateMessage msg)
           (DispatchMessageW msg))
+        (when (and (unbox (win:webview-close-requested?-box wv))
+                   (not (unbox (win:webview-closed?-box wv))))
+          (with-handlers ([exn:fail? (lambda (e)
+                                      ((current-glaze-error-reporter) e "webview:close"))])
+            (close wv)))
         ;; The same discipline as WKWebView: never invoke the blocking
         ;; transport inbox from a COM callback stack.
         (when (and native-transport (not (unbox (win:webview-closed?-box wv))))
@@ -1227,10 +1248,17 @@
 
 (define (close wv)
   (unless (unbox (win:webview-closed?-box wv))
-    (set-box! (win:webview-closed?-box wv) #t)
-    (finish-close! wv)
-    (unless (eq? (current-thread) (win:webview-thread wv))
-      (sync/timeout 1 (thread-dead-evt (win:webview-thread wv))))))
+    (cond
+      [(in-atomic-mode?)
+       ;; A native menu action can call the public close API while WndProc
+       ;; is still on the stack. The regular pump owns that close request.
+       (set-box! (win:webview-close-requested?-box wv) #t)]
+      [else
+       (set-box! (win:webview-closed?-box wv) #t)
+       (finish-close! wv)
+       (define pump (win:webview-thread wv))
+       (when (and pump (not (eq? (current-thread) pump)))
+         (sync/timeout 1 (thread-dead-evt pump)))])))
 
 ;; Post-open Navigate against the retained ICoreWebView2 (same STA thread).
 (define (navigate wv url)
