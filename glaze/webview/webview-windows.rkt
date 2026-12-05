@@ -75,7 +75,8 @@
          win:webview?
          win:webview-hwnd
          win:live-event-handler-count
-         win:live-completion-handler-count)
+         win:live-completion-handler-count
+         win:live-options-count)
 
 (define-runtime-path here ".")
 (define loader-path (build-path here ".." "native" (webview2-loader-subdir) "WebView2Loader"))
@@ -247,7 +248,6 @@
   (ptr-ref (ptr-add vtable (* index (ctype-sizeof _pointer))) _fpointer))
 
 ;; ---- COM handler objects (hand-built vtable; function pointers kept alive) ----
-(define handler-table (make-hasheq))
 ;; Event and completion handlers use shared process-lifetime vtables. Only the
 ;; per-object state and one pointer-sized native allocation are retired.
 ;; Unlike the old per-object function pointers, the executing trampoline
@@ -261,6 +261,7 @@
     1))
 (define (win:live-event-handler-count) (live-handler-count 'event))
 (define (win:live-completion-handler-count) (live-handler-count 'completion))
+(define (win:live-options-count) (live-handler-count 'options))
 (define shared-retirements (make-com-retirement-queue))
 (define (shared-handler-key obj) (cast obj _pointer _uintptr))
 (define (shared-handler-state-of obj) (hash-ref shared-handlers (shared-handler-key obj)))
@@ -335,7 +336,7 @@
 ;; Never leave the initial reference alive until completion, since a
 ;; rejected request may never call Invoke.
 (define (call-with-owned-handler handler proc)
-  (dynamic-wind void (lambda () (proc handler)) (lambda () (shared-release handler))))
+  (dynamic-wind void (lambda () (proc handler)) (lambda () (when handler (shared-release handler)))))
 
 ;; Registration borrows the caller's reference; WebView2 retains its own
 ;; on success and releases it on Controller.Close. Always release the
@@ -375,81 +376,73 @@
   (define-values (out _in _status) (bytes-convert conv (string->bytes/utf-8 s)))
   (define n (bytes-length out))
   (define p (CoTaskMemAlloc (+ n 2)))
+  (unless p (error 'com-wstr "CoTaskMemAlloc failed"))
   (memcpy p out n)
   (ptr-set! p _uint16 (quotient n 2) 0)
   p)
+;; The options object uses the same IUnknown operations as the handlers.
+;; Its per-instance payload is a box of browser arguments, not an Invoke
+;; procedure. All property trampolines and the vtable remain rooted.
+(define (options-args-box self)
+  (shared-handler-state-invoke (shared-handler-state-of self)))
+(define (options-get-args self out)
+  (ptr-set! out _pointer 0 #f)
+  (with-handlers ([exn:fail? (lambda (e)
+                              (log "options getter failed: ~a" (exn-message e))
+                              (- #x80004005 #x100000000))])
+    (ptr-set! out _pointer 0 (com-wstr (unbox (options-args-box self))))
+    S_OK))
+(define (options-put-args self value)
+  (with-handlers ([exn:fail? (lambda (e)
+                              (log "options setter failed: ~a" (exn-message e))
+                              (- #x80004005 #x100000000))])
+    (set-box! (options-args-box self) (if value (wstr->string value) ""))
+    S_OK))
+(define (options-get-null self out)
+  ;; Language: null means "use the browser default".
+  (ptr-set! out _pointer 0 #f)
+  S_OK)
+(define (options-get-ver self out)
+  ;; TargetCompatibleBrowserVersion must name an installed runtime:
+  ;; null/empty fails environment validation with E_INVALIDARG and an
+  ;; uninstalled version with E_FILENOTFOUND (empirical, WebView2
+  ;; runtime 157). Report the available evergreen runtime version.
+  (define-values (hr vp)
+    (if GetAvailableCoreWebView2BrowserVersionString
+        (GetAvailableCoreWebView2BrowserVersionString #f)
+        (values -1 #f)))
+  (cond
+    [(and (zero? hr) vp)
+     ;; Both APIs use caller-owned CoTaskMemFree strings. Transfer the
+     ;; original allocation to the options getter's caller rather than
+     ;; decoding, copying and leaking the loader's allocation.
+     (ptr-set! out _pointer 0 vp)
+     S_OK]
+    [else
+     (ptr-set! out _pointer 0 #f)
+     (when vp (CoTaskMemFree vp))
+     (if (negative? hr) hr (- #x80004005 #x100000000))]))
+(define (options-put-ignore self value)
+  S_OK)
+(define (options-get-false self out)
+  (ptr-set! out _int32 0 0)
+  S_OK)
+(define options-fn-ga (function-ptr options-get-args (_fun _pointer _pointer -> _int32)))
+(define options-fn-pa (function-ptr options-put-args (_fun _pointer _pointer -> _int32)))
+(define options-fn-gn (function-ptr options-get-null (_fun _pointer _pointer -> _int32)))
+(define options-fn-gv (function-ptr options-get-ver (_fun _pointer _pointer -> _int32)))
+(define options-fn-pi (function-ptr options-put-ignore (_fun _pointer _pointer -> _int32)))
+(define options-fn-gf (function-ptr options-get-false (_fun _pointer _pointer -> _int32)))
+(define options-fn-pb (function-ptr options-put-ignore (_fun _pointer _int32 -> _int32)))
+(define options-vtable (malloc (* 11 (ctype-sizeof _pointer)) _pointer 'raw))
+(for ([fn (in-list (list shared-fn-qi shared-fn-add shared-fn-rel
+                         options-fn-ga options-fn-pa options-fn-gn options-fn-pi
+                         options-fn-gv options-fn-pi options-fn-gf options-fn-pb))]
+      [i (in-naturals)])
+  (ptr-set! options-vtable _pointer i fn))
+
 (define (make-environment-options browser-args)
-  (define args-box (box browser-args))
-  (define (qi self in-iid out)
-    (define incoming (ptr->bytes in-iid 16))
-    (cond
-      [(or (bytes=? incoming IID-EnvOptions) (bytes=? incoming IID-IUnknown))
-       (ptr-set! out _pointer 0 self)
-       S_OK]
-      [else
-       (ptr-set! out _pointer 0 #f)
-       E_NOINTERFACE]))
-  (define (addref self)
-    2)
-  (define (release self)
-    1)
-  (define (get-args self out)
-    (ptr-set! out _pointer 0 (com-wstr (unbox args-box)))
-    S_OK)
-  (define (put-args self value)
-    (set-box! args-box (wstr->string value))
-    S_OK)
-  (define (get-null self out)
-    ;; Language: null means "use the browser default".
-    (ptr-set! out _pointer 0 #f)
-    S_OK)
-  (define (get-ver self out)
-    ;; TargetCompatibleBrowserVersion must name an installed runtime:
-    ;; null/empty fails environment validation with E_INVALIDARG and an
-    ;; uninstalled version with E_FILENOTFOUND (empirical, WebView2
-    ;; runtime 157). Report the available evergreen runtime version.
-    (define-values (hr vp)
-      (if GetAvailableCoreWebView2BrowserVersionString
-          (GetAvailableCoreWebView2BrowserVersionString #f)
-          (values -1 #f)))
-    (cond
-      [(and (zero? hr) vp)
-       ;; Both APIs use caller-owned CoTaskMemFree strings. Transfer the
-       ;; original allocation to the options getter's caller rather than
-       ;; decoding, copying and leaking the loader's allocation.
-       (ptr-set! out _pointer 0 vp)
-       S_OK]
-      [else
-       (ptr-set! out _pointer 0 #f)
-       (when vp (CoTaskMemFree vp))
-       (if (negative? hr) hr (- #x80004005 #x100000000))]))
-  (define (put-ignore self value)
-    S_OK)
-  (define (get-false self out)
-    (ptr-set! out _int32 0 0)
-    S_OK)
-  (define (put-ignore-bool self value)
-    S_OK)
-  (define fn-qi (function-ptr qi (_fun _pointer _pointer _pointer -> _int32)))
-  (define fn-add (function-ptr addref (_fun _pointer -> _uint32)))
-  (define fn-rel (function-ptr release (_fun _pointer -> _uint32)))
-  (define fn-ga (function-ptr get-args (_fun _pointer _pointer -> _int32)))
-  (define fn-pa (function-ptr put-args (_fun _pointer _pointer -> _int32)))
-  (define fn-gn (function-ptr get-null (_fun _pointer _pointer -> _int32)))
-  (define fn-gv (function-ptr get-ver (_fun _pointer _pointer -> _int32)))
-  (define fn-pi (function-ptr put-ignore (_fun _pointer _pointer -> _int32)))
-  (define fn-gf (function-ptr get-false (_fun _pointer _pointer -> _int32)))
-  (define fn-pb (function-ptr put-ignore-bool (_fun _pointer _int32 -> _int32)))
-  (define vt (malloc (* 11 (ctype-sizeof _pointer)) _pointer 'raw))
-  (for ([i 11]
-        [fn (list fn-qi fn-add fn-rel fn-ga fn-pa fn-gn fn-pi fn-gv fn-pi fn-gf fn-pb)])
-    (ptr-set! vt _pointer i fn))
-  (define obj (malloc (ctype-sizeof _pointer) _pointer 'raw))
-  (ptr-set! obj _pointer 0 vt)
-  ;; Keep the function pointers alive for the process lifetime: the
-  ;; environment may read the options after the creation call returns.
-  (hash-set! handler-table obj (list fn-qi fn-add fn-rel fn-ga fn-pa fn-gn fn-pi fn-gv fn-gf fn-pb))
-  obj)
+  (make-shared-handler 'options IID-EnvOptions (box browser-args) options-vtable))
 ;; Acceptance-only escape hatch (glaze#143): synthetic-click media playback
 ;; for real-window acceptance harnesses. Default off; shipped apps must
 ;; never set it (it weakens the autoplay gesture gate process-wide).
@@ -1155,9 +1148,12 @@
              (make-environment-options "--autoplay-policy=no-user-gesture-required")))
       (define hr
         (call-with-owned-handler
-         (make-env-handler)
-         (lambda (handler)
-           (CreateCoreWebView2EnvironmentWithOptions #f data-folder env-options handler))))
+         env-options
+         (lambda (options)
+           (call-with-owned-handler
+            (make-env-handler)
+            (lambda (handler)
+              (CreateCoreWebView2EnvironmentWithOptions #f data-folder options handler))))))
       (unless (= (bitwise-and hr #xffffffff) 0)
         (error 'open-webview
                "CreateCoreWebView2Environment failed: 0x~x"
