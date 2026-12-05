@@ -638,6 +638,16 @@
   (and (eq? (system-type 'os) 'windows)
        (dynamic-require 'glaze/webview/webview-windows 'win:live-event-handler-count)))
 (define handlers-before (and windows-handler-count (windows-handler-count)))
+(define windows-completion-count
+  (and (eq? (system-type 'os) 'windows)
+       (dynamic-require 'glaze/webview/webview-windows 'win:live-completion-handler-count)))
+(define windows-options-count
+  (and (eq? (system-type 'os) 'windows)
+       (dynamic-require 'glaze/webview/webview-windows 'win:live-options-count)))
+(when windows-completion-count
+  (check! "open: earlier Windows creation handlers retired"
+          (zero? (windows-completion-count))))
+(define options-before (and windows-options-count (windows-options-count)))
 (define ntw
   (open-webview (native-app-origin)
                 #:title "glaze e2e native"
@@ -703,7 +713,14 @@
   (check! "close: repeated Windows close leaves title unavailable" (not (webview-title ntw)))
   (check! "close: repeated Windows close leaves URL unavailable" (not (webview-url ntw)))
   (check! "close: native event handler count returns to baseline"
-          (wait-until (lambda () (= (windows-handler-count) handlers-before)) 5)))
+          (wait-until (lambda () (= (windows-handler-count) handlers-before)) 5))
+  (check! "close: Windows creation handlers retired"
+          (wait-until (lambda () (zero? (windows-completion-count))) 5))
+  ;; The runtime may keep an options reference for its environment.
+  ;; Compare against the baseline after native close, not immediately
+  ;; after the asynchronous creation request has returned.
+  (check! "close: Windows options count returns to baseline"
+          (wait-until (lambda () (<= (windows-options-count) options-before)) 10)))
 (define sd1-thread (thread (lambda () (native-transport-shutdown! nt))))
 (check! "teardown: shutdown returns promptly" (sync/timeout 10 sd1-thread))
 (define stats-after-shutdown (native-transport-stats nt))
