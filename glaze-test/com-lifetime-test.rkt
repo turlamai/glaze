@@ -25,12 +25,11 @@
   (define queue (make-com-retirement-queue))
   (define disposed? #f)
   (define ref (make-com-ref queue (lambda () (set! disposed? #t))))
-  (check-equal? (call-with-com-ref
-                 ref
-                 (lambda ()
-                   (check-equal? (com-ref-release! ref) 1)
-                   (check-false (com-retirement-pending? queue))
-                   'result))
+  (check-equal? (call-with-com-ref ref
+                                   (lambda ()
+                                     (check-equal? (com-ref-release! ref) 1)
+                                     (check-false (com-retirement-pending? queue))
+                                     'result))
                 'result)
   (check-equal? (com-ref-count ref) 0)
   (check-false disposed?)

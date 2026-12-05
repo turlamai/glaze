@@ -56,22 +56,19 @@
   next)
 
 (define (call-with-com-ref ref proc)
-  (dynamic-wind (lambda () (com-ref-retain! ref))
-                proc
-                (lambda () (com-ref-release! ref))))
+  (dynamic-wind (lambda () (com-ref-retain! ref)) proc (lambda () (com-ref-release! ref))))
 
 (define (com-retirement-drain! queue)
   (unless (retirement-queue-draining? queue)
-    (dynamic-wind
-     (lambda () (set-retirement-queue-draining?! queue #t))
-     (lambda ()
-       (let loop ()
-         (define pending (retirement-queue-pending queue))
-         (unless (null? pending)
-           ;; Remove before invoking: a raising disposer is never called
-           ;; twice, and unprocessed retirements remain queued.
-           (set-retirement-queue-pending! queue (cdr pending))
-           ((car pending))
-           (loop))))
-     (lambda () (set-retirement-queue-draining?! queue #f))))
+    (dynamic-wind (lambda () (set-retirement-queue-draining?! queue #t))
+                  (lambda ()
+                    (let loop ()
+                      (define pending (retirement-queue-pending queue))
+                      (unless (null? pending)
+                        ;; Remove before invoking: a raising disposer is never called
+                        ;; twice, and unprocessed retirements remain queued.
+                        (set-retirement-queue-pending! queue (cdr pending))
+                        ((car pending))
+                        (loop))))
+                  (lambda () (set-retirement-queue-draining?! queue #f))))
   (void))

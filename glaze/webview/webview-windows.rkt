@@ -257,15 +257,20 @@
 (define shared-handlers (make-hash))
 ;; Backend-only diagnostic for the native E2E lifecycle gate.
 (define (live-handler-count kind)
-  (for/sum ([state (in-hash-values shared-handlers)]
-            #:when (eq? kind (shared-handler-state-kind state)))
-    1))
-(define (win:live-event-handler-count) (live-handler-count 'event))
-(define (win:live-completion-handler-count) (live-handler-count 'completion))
-(define (win:live-options-count) (live-handler-count 'options))
+  (for/sum ([state (in-hash-values shared-handlers)] #:when
+                                                     (eq? kind (shared-handler-state-kind state)))
+           1))
+(define (win:live-event-handler-count)
+  (live-handler-count 'event))
+(define (win:live-completion-handler-count)
+  (live-handler-count 'completion))
+(define (win:live-options-count)
+  (live-handler-count 'options))
 (define shared-retirements (make-com-retirement-queue))
-(define (shared-handler-key obj) (cast obj _pointer _uintptr))
-(define (shared-handler-state-of obj) (hash-ref shared-handlers (shared-handler-key obj)))
+(define (shared-handler-key obj)
+  (cast obj _pointer _uintptr))
+(define (shared-handler-state-of obj)
+  (hash-ref shared-handlers (shared-handler-key obj)))
 (define (shared-qi self in-iid out)
   (define state (shared-handler-state-of self))
   (define incoming (ptr->bytes in-iid 16))
@@ -288,17 +293,16 @@
   count)
 (define (shared-invoke self arg1 arg2)
   (define state (shared-handler-state-of self))
-  (dynamic-wind
-   void
-   (lambda ()
-     (with-handlers ([exn:fail? (lambda (e)
-                                  (log "COM callback failed: ~a" (exn-message e))
-                                  (- #x80004005 #x100000000))])
-       (call-with-com-ref (shared-handler-state-ref state)
-                          (lambda ()
-                            ((shared-handler-state-invoke state) arg1 arg2)
-                            S_OK))))
-   (lambda () (com-retirement-drain! shared-retirements))))
+  (dynamic-wind void
+                (lambda ()
+                  (with-handlers ([exn:fail? (lambda (e)
+                                               (log "COM callback failed: ~a" (exn-message e))
+                                               (- #x80004005 #x100000000))])
+                    (call-with-com-ref (shared-handler-state-ref state)
+                                       (lambda ()
+                                         ((shared-handler-state-invoke state) arg1 arg2)
+                                         S_OK))))
+                (lambda () (com-retirement-drain! shared-retirements))))
 ;; Invoke(self, sender, args) has two pointer arguments, unlike the
 ;; initialization callbacks' (self, HRESULT, result) signature.
 (define shared-fn-qi (function-ptr shared-qi (_fun _pointer _pointer _pointer -> _int32)))
@@ -337,7 +341,11 @@
 ;; Never leave the initial reference alive until completion, since a
 ;; rejected request may never call Invoke.
 (define (call-with-owned-handler handler proc)
-  (dynamic-wind void (lambda () (proc handler)) (lambda () (when handler (shared-release handler)))))
+  (dynamic-wind void
+                (lambda () (proc handler))
+                (lambda ()
+                  (when handler
+                    (shared-release handler)))))
 
 ;; Registration borrows the caller's reference; WebView2 retains its own
 ;; on success and releases it on Controller.Close. Always release the
@@ -347,12 +355,16 @@
    void
    (lambda ()
      (define add
-       (cast (vtfn cwv idx)
-             _fpointer
-             (_fun _pointer _pointer (token : (_ptr o _int64)) -> (hr : _int32) -> (values hr token))))
+       (cast
+        (vtfn cwv idx)
+        _fpointer
+        (_fun _pointer _pointer (token : (_ptr o _int64)) -> (hr : _int32) -> (values hr token))))
      (define-values (hr _token) (add cwv handler))
      (when (negative? hr)
-       (error 'open-webview "event registration slot ~a failed: 0x~x" idx (bitwise-and hr #xffffffff))))
+       (error 'open-webview
+              "event registration slot ~a failed: 0x~x"
+              idx
+              (bitwise-and hr #xffffffff))))
    (lambda () (shared-release handler))))
 
 ;; ---- Environment options object (hand-built COM, glaze#143) ----
@@ -377,7 +389,8 @@
   (define-values (out _in _status) (bytes-convert conv (string->bytes/utf-8 s)))
   (define n (bytes-length out))
   (define p (CoTaskMemAlloc (+ n 2)))
-  (unless p (error 'com-wstr "CoTaskMemAlloc failed"))
+  (unless p
+    (error 'com-wstr "CoTaskMemAlloc failed"))
   (memcpy p out n)
   (ptr-set! p _uint16 (quotient n 2) 0)
   p)
@@ -389,15 +402,18 @@
 (define (options-get-args self out)
   (ptr-set! out _pointer 0 #f)
   (with-handlers ([exn:fail? (lambda (e)
-                              (log "options getter failed: ~a" (exn-message e))
-                              (- #x80004005 #x100000000))])
+                               (log "options getter failed: ~a" (exn-message e))
+                               (- #x80004005 #x100000000))])
     (ptr-set! out _pointer 0 (com-wstr (unbox (options-args-box self))))
     S_OK))
 (define (options-put-args self value)
   (with-handlers ([exn:fail? (lambda (e)
-                              (log "options setter failed: ~a" (exn-message e))
-                              (- #x80004005 #x100000000))])
-    (set-box! (options-args-box self) (if value (wstr->string value) ""))
+                               (log "options setter failed: ~a" (exn-message e))
+                               (- #x80004005 #x100000000))])
+    (set-box! (options-args-box self)
+              (if value
+                  (wstr->string value)
+                  ""))
     S_OK))
 (define (options-get-null self out)
   ;; Language: null means "use the browser default".
@@ -439,9 +455,17 @@
 (define options-fn-gf (function-ptr options-get-false (_fun _pointer _pointer -> _int32)))
 (define options-fn-pb (function-ptr options-put-ignore (_fun _pointer _int32 -> _int32)))
 (define options-vtable (malloc (* 11 (ctype-sizeof _pointer)) _pointer 'raw))
-(for ([fn (in-list (list shared-fn-qi shared-fn-add shared-fn-rel
-                         options-fn-ga options-fn-pa options-fn-gn options-fn-pi
-                         options-fn-gv options-fn-pi options-fn-gf options-fn-pb))]
+(for ([fn (in-list (list shared-fn-qi
+                         shared-fn-add
+                         shared-fn-rel
+                         options-fn-ga
+                         options-fn-pa
+                         options-fn-gn
+                         options-fn-pi
+                         options-fn-gv
+                         options-fn-pi
+                         options-fn-gf
+                         options-fn-pb))]
       [i (in-naturals)])
   (ptr-set! options-vtable _pointer i fn))
 
@@ -736,9 +760,7 @@
       void
       (lambda () (release-com! cwv))
       (lambda ()
-        (dynamic-wind void
-                      (lambda () (release-com! controller))
-                      (lambda () (release-com! env))))))))
+        (dynamic-wind void (lambda () (release-com! controller)) (lambda () (release-com! env))))))))
 
 ;; COM out-param call helpers: always surface the HRESULT.
 (define (call-with-out obj idx)
@@ -965,98 +987,98 @@
      (lambda (errcode controller)
        (with-handlers ([exn:fail? (lambda (e) (set-box! (win:webview-error-box wv) e))])
          (cond
-         ;; Teardown race (glaze#146): destroying the parent HWND aborts
-         ;; in-flight controller work and the runtime delivers E_ABORT
-         ;; through this callback. Once the window is marked closed that
-         ;; abort is expected teardown, not a creation failure.
-         [(unbox (win:webview-closed?-box wv))
-          ;; The callback borrows the incoming reference. Close a late successful
-          ;; controller without retaining it or wiring the application bridge.
-          (when (and (= errcode S_OK) controller)
-            (define close-ctrl (cast (vtfn controller 24) _fpointer (_fun _pointer -> _int32)))
-            (close-ctrl controller))
-          (log "late controller callback ignored during teardown")]
-         [(or (not (= errcode S_OK)) (not controller))
-          (begin
-            (log "controller callback error 0x~x" (bitwise-and errcode #xffffffff))
-            (set-box! (win:webview-error-box wv)
-                      (exn:fail (format "open-webview: CreateController failed: 0x~x"
-                                        (bitwise-and errcode #xffffffff))
-                                (current-continuation-marks))))]
-         [else
-          (let ()
-            ;; AddRef retains the borrowed controller beyond the callback.
-            (define addref (cast (vtfn controller 1) _fpointer (_fun _pointer -> _uint32)))
-            (addref controller)
-            (set-win:webview-controller-box! wv controller)
-            (define-values (hr cwv) (call-with-out controller 25)) ; get_CoreWebView2
-            (if (or (not (= hr S_OK)) (not cwv))
-                (begin
-                  (log "get_CoreWebView2 failed 0x~x" (bitwise-and hr #xffffffff))
-                  (set-box! (win:webview-error-box wv)
-                            (exn:fail (format "open-webview: get_CoreWebView2 failed: 0x~x"
-                                              (bitwise-and hr #xffffffff))
-                                      (current-continuation-marks))))
-                (let ()
-                  ;; get_CoreWebView2 supplies an owned out reference.
-                  (set-win:webview-cwv-box! wv cwv)
-                  ;; Size the WebView to the client area (put_Bounds = 6);
-                  ;; without this the controller keeps default bounds.
-                  (define rc (make-RECT 0 0 0 0))
-                  (GetClientRect (unbox (win:webview-hwnd-box wv)) rc)
-                  (define put-bounds
-                    (cast (vtfn controller 6) _fpointer (_fun _pointer _RECT -> _int32)))
-                  (put-bounds controller (make-RECT 0 0 (RECT-right rc) (RECT-bottom rc)))
-                  ;; Native transport: bootstrap + scheme filter + both
-                  ;; event handlers must be in place BEFORE the first
-                  ;; navigation, so the page never touches a TCP port.
-                  (when native-transport
-                    (trace "native: registering handlers")
-                    (define wiring (native-wiring native-transport (win:webview-environment wv)))
-                    ;; AddScriptToExecuteOnDocumentCreated(script,
-                    ;; handler) — the completion handler is a third [in]
-                    ;; parameter (nullable); omitting it made WebView2 read
-                    ;; a garbage stack value and call it later: segfault.
-                    (define add-script
-                      (cast (vtfn cwv 27) _fpointer (_fun _pointer _pointer _pointer -> _int32)))
-                    (add-script cwv (wstr native-bootstrap-js) #f)
-                    (define add-filter
-                      (cast (vtfn cwv 57) _fpointer (_fun _pointer _pointer _int -> _int32)))
-                    (call-with-wstr "http://glaze.localhost/*"
-                                    (lambda (p) (add-filter cwv p 0))) ; WEB_RESOURCE_CONTEXT_ALL
-                    (define wrr-handler
-                      (make-com-event-handler IID-WebResourceHandler
-                                              (lambda (_sender args)
-                                                (unless (unbox (win:webview-closed?-box wv))
-                                                  (win-scheme-serve! wiring args)))))
-                    (trace "native: script+filter done")
-                    (register-com-event! cwv 55 wrr-handler)
-                    (trace "native: wrr added")
-                    (define wmr-handler
-                      (make-com-event-handler IID-WebMessageHandler
-                                              (lambda (_sender args)
-                                                (unless (unbox (win:webview-closed?-box wv))
-                                                  (win-handle-message! wiring args)))))
-                    (register-com-event! cwv 34 wmr-handler)
-                    (native-transport-set-deliver!
-                     native-transport
-                     (lambda (js)
-                       (unless (unbox (win:webview-closed?-box wv))
-                         (async-channel-put (win:webview-deliver-queue wv) js)))))
-                  (define nav (cast (vtfn cwv 5) _fpointer (_fun _pointer _pointer -> _int32)))
-                  (define nav-hr (call-with-wstr initial-url (lambda (p) (nav cwv p))))
-                  (trace "Navigate hr=0x~x" (bitwise-and nav-hr #xffffffff))
-                  (cond
-                    [(negative? nav-hr)
-                     (set-box! (win:webview-error-box wv)
-                               (exn:fail (format "open-webview: Navigate failed: 0x~x"
-                                                 (bitwise-and nav-hr #xffffffff))
-                                         (current-continuation-marks)))]
-                    [else
-                     (when devtools?
-                       (define od (cast (vtfn cwv 51) _fpointer (_fun _pointer -> _int32)))
-                       (od cwv))
-                     (set-box! (win:webview-ready?-box wv) #t)]))))])))))
+           ;; Teardown race (glaze#146): destroying the parent HWND aborts
+           ;; in-flight controller work and the runtime delivers E_ABORT
+           ;; through this callback. Once the window is marked closed that
+           ;; abort is expected teardown, not a creation failure.
+           [(unbox (win:webview-closed?-box wv))
+            ;; The callback borrows the incoming reference. Close a late successful
+            ;; controller without retaining it or wiring the application bridge.
+            (when (and (= errcode S_OK) controller)
+              (define close-ctrl (cast (vtfn controller 24) _fpointer (_fun _pointer -> _int32)))
+              (close-ctrl controller))
+            (log "late controller callback ignored during teardown")]
+           [(or (not (= errcode S_OK)) (not controller))
+            (begin
+              (log "controller callback error 0x~x" (bitwise-and errcode #xffffffff))
+              (set-box! (win:webview-error-box wv)
+                        (exn:fail (format "open-webview: CreateController failed: 0x~x"
+                                          (bitwise-and errcode #xffffffff))
+                                  (current-continuation-marks))))]
+           [else
+            (let ()
+              ;; AddRef retains the borrowed controller beyond the callback.
+              (define addref (cast (vtfn controller 1) _fpointer (_fun _pointer -> _uint32)))
+              (addref controller)
+              (set-win:webview-controller-box! wv controller)
+              (define-values (hr cwv) (call-with-out controller 25)) ; get_CoreWebView2
+              (if (or (not (= hr S_OK)) (not cwv))
+                  (begin
+                    (log "get_CoreWebView2 failed 0x~x" (bitwise-and hr #xffffffff))
+                    (set-box! (win:webview-error-box wv)
+                              (exn:fail (format "open-webview: get_CoreWebView2 failed: 0x~x"
+                                                (bitwise-and hr #xffffffff))
+                                        (current-continuation-marks))))
+                  (let ()
+                    ;; get_CoreWebView2 supplies an owned out reference.
+                    (set-win:webview-cwv-box! wv cwv)
+                    ;; Size the WebView to the client area (put_Bounds = 6);
+                    ;; without this the controller keeps default bounds.
+                    (define rc (make-RECT 0 0 0 0))
+                    (GetClientRect (unbox (win:webview-hwnd-box wv)) rc)
+                    (define put-bounds
+                      (cast (vtfn controller 6) _fpointer (_fun _pointer _RECT -> _int32)))
+                    (put-bounds controller (make-RECT 0 0 (RECT-right rc) (RECT-bottom rc)))
+                    ;; Native transport: bootstrap + scheme filter + both
+                    ;; event handlers must be in place BEFORE the first
+                    ;; navigation, so the page never touches a TCP port.
+                    (when native-transport
+                      (trace "native: registering handlers")
+                      (define wiring (native-wiring native-transport (win:webview-environment wv)))
+                      ;; AddScriptToExecuteOnDocumentCreated(script,
+                      ;; handler) — the completion handler is a third [in]
+                      ;; parameter (nullable); omitting it made WebView2 read
+                      ;; a garbage stack value and call it later: segfault.
+                      (define add-script
+                        (cast (vtfn cwv 27) _fpointer (_fun _pointer _pointer _pointer -> _int32)))
+                      (add-script cwv (wstr native-bootstrap-js) #f)
+                      (define add-filter
+                        (cast (vtfn cwv 57) _fpointer (_fun _pointer _pointer _int -> _int32)))
+                      (call-with-wstr "http://glaze.localhost/*"
+                                      (lambda (p) (add-filter cwv p 0))) ; WEB_RESOURCE_CONTEXT_ALL
+                      (define wrr-handler
+                        (make-com-event-handler IID-WebResourceHandler
+                                                (lambda (_sender args)
+                                                  (unless (unbox (win:webview-closed?-box wv))
+                                                    (win-scheme-serve! wiring args)))))
+                      (trace "native: script+filter done")
+                      (register-com-event! cwv 55 wrr-handler)
+                      (trace "native: wrr added")
+                      (define wmr-handler
+                        (make-com-event-handler IID-WebMessageHandler
+                                                (lambda (_sender args)
+                                                  (unless (unbox (win:webview-closed?-box wv))
+                                                    (win-handle-message! wiring args)))))
+                      (register-com-event! cwv 34 wmr-handler)
+                      (native-transport-set-deliver!
+                       native-transport
+                       (lambda (js)
+                         (unless (unbox (win:webview-closed?-box wv))
+                           (async-channel-put (win:webview-deliver-queue wv) js)))))
+                    (define nav (cast (vtfn cwv 5) _fpointer (_fun _pointer _pointer -> _int32)))
+                    (define nav-hr (call-with-wstr initial-url (lambda (p) (nav cwv p))))
+                    (trace "Navigate hr=0x~x" (bitwise-and nav-hr #xffffffff))
+                    (cond
+                      [(negative? nav-hr)
+                       (set-box! (win:webview-error-box wv)
+                                 (exn:fail (format "open-webview: Navigate failed: 0x~x"
+                                                   (bitwise-and nav-hr #xffffffff))
+                                           (current-continuation-marks)))]
+                      [else
+                       (when devtools?
+                         (define od (cast (vtfn cwv 51) _fpointer (_fun _pointer -> _int32)))
+                         (od cwv))
+                       (set-box! (win:webview-ready?-box wv) #t)]))))])))))
 
   ;; env handler: immediately CreateController. The environment is AddRef'd
   ;; and shared with the controller callback (CreateWebResourceResponse
@@ -1082,10 +1104,9 @@
           (define create-ctrl
             (cast (vtfn env 3) _fpointer (_fun _pointer _pointer _pointer -> _int32)))
           (define hr
-            (call-with-owned-handler
-             (make-ctrl-handler)
-             (lambda (handler)
-               (create-ctrl env (unbox (win:webview-hwnd-box wv)) handler))))
+            (call-with-owned-handler (make-ctrl-handler)
+                                     (lambda (handler)
+                                       (create-ctrl env (unbox (win:webview-hwnd-box wv)) handler))))
           (unless (= hr S_OK)
             (set-box! (win:webview-error-box wv)
                       (exn:fail (format "open-webview: CreateController request failed: 0x~x"
@@ -1220,8 +1241,7 @@
           (DispatchMessageW msg))
         (when (and (unbox (win:webview-close-requested?-box wv))
                    (not (unbox (win:webview-closed?-box wv))))
-          (with-handlers ([exn:fail? (lambda (e)
-                                      ((current-glaze-error-reporter) e "webview:close"))])
+          (with-handlers ([exn:fail? (lambda (e) ((current-glaze-error-reporter) e "webview:close"))])
             (close wv)))
         ;; The same discipline as WKWebView: never invoke the blocking
         ;; transport inbox from a COM callback stack.
@@ -1251,10 +1271,9 @@
 (define (close wv)
   (unless (unbox (win:webview-closed?-box wv))
     (cond
-      [(in-atomic-mode?)
-       ;; A native menu action can call the public close API while WndProc
-       ;; is still on the stack. The regular pump owns that close request.
-       (set-box! (win:webview-close-requested?-box wv) #t)]
+      ;; A native menu action can call the public close API while WndProc
+      ;; is still on the stack. The regular pump owns that close request.
+      [(in-atomic-mode?) (set-box! (win:webview-close-requested?-box wv) #t)]
       [else
        (set-box! (win:webview-closed?-box wv) #t)
        (finish-close! wv)
