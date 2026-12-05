@@ -50,7 +50,6 @@
          racket/runtime-path
          "../native-transport.rkt"
          "../tray/tray-protocol.rkt"
-         "../private/id-allocator.rkt"
          "../private/win-stdio.rkt"
          "../private/win32-arch.rkt"
          "../private/windows-capture.rkt")
@@ -208,6 +207,12 @@
   (memcpy p out n)
   (ptr-set! p _uint16 (quotient n 2) 0)
   p)
+
+;; Temporary borrowed UTF-16 input for synchronous native calls.
+;; Keep raw allocation ownership distinct from COM-owned return strings.
+(define (call-with-wstr s proc)
+  (define p (wstr s))
+  (dynamic-wind void (lambda () (proc p)) (lambda () (free p))))
 
 ;; NOTE: bytes-open-converter is one-directional; converting UTF-16 back
 ;; with a UTF-8->UTF-16 converter silently produces garbage ("E\0\0\0...").
@@ -553,7 +558,8 @@
                   [thread #:mutable]
                   [deliver-queue #:mutable]
                   on-close
-                  [appearance #:mutable])
+                  [appearance #:mutable]
+                  [menu-state #:mutable])
   #:transparent)
 
 ;; WebView2 locks its user-data folder and keeps the lock briefly after
@@ -604,9 +610,17 @@
        [(= msg WM_COMMAND)
         ;; Menu bar selection: LOWORD(wParam) is the menu id.
         (define id (bitwise-and w #xFFFF))
-        (define thunk (menu-action-lookup id))
+        (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
+        (define state (and wv (win:webview-menu-state wv)))
+        (define thunk
+          (and state
+               (not (unbox (win:webview-closed?-box wv)))
+               (zero? l)
+               (zero? (bitwise-and w #xFFFF0000))
+               (hash-ref (window-menu-actions state) id #f)))
         (when thunk
-          (thunk))
+          (with-handlers ([exn:fail? (lambda (e) ((current-glaze-error-reporter) e "webview:menu"))])
+            (thunk)))
         0]
        [(= msg WM_CLOSE)
         (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
@@ -622,6 +636,8 @@
         (define key (cast hwnd _pointer _uintptr))
         (define wv (hash-ref wndprocs key #f))
         (when wv
+          ;; DestroyWindow owns destruction of the installed menu handle.
+          (set-win:webview-menu-state! wv #f)
           (set-box! (win:webview-hwnd-box wv) #f))
         (hash-remove! wndprocs key)
         0]
@@ -729,12 +745,12 @@
                   ->
                   (values r p))))
     (define headers
-      (wstr (apply string-append
-                   "Content-Type: "
-                   (bytes->string/latin-1 mime)
-                   "\r\nX-Content-Type-Options: nosniff"
-                   (for/list ([entry (in-list (native-transport-csp-headers transport))])
-                     (string-append "\r\n" (car entry) ": " (cdr entry))))))
+      (apply string-append
+             "Content-Type: "
+             (bytes->string/latin-1 mime)
+             "\r\nX-Content-Type-Options: nosniff"
+             (for/list ([entry (in-list (native-transport-csp-headers transport))])
+               (string-append "\r\n" (car entry) ": " (cdr entry)))))
     (define stream (and SHCreateMemStream (SHCreateMemStream data (bytes-length data))))
     (unless stream
       (error 'win-scheme-serve! "SHCreateMemStream failed"))
@@ -742,7 +758,11 @@
      void
      (lambda ()
        (define-values (hr resp)
-         (make-resp env stream status (wstr (if (= status 200) "OK" "Not Found")) headers))
+         (call-with-wstr headers
+                         (lambda (headers-ptr)
+                           (call-with-wstr (if (= status 200) "OK" "Not Found")
+                                           (lambda (reason-ptr)
+                                             (make-resp env stream status reason-ptr headers-ptr))))))
        (unless (and (= hr S_OK) resp)
          (error 'win-scheme-serve!
                 "CreateWebResourceResponse failed: 0x~x"
@@ -818,7 +838,10 @@
       (when (and cwv (not (unbox (win:webview-closed?-box wv))))
         (with-handlers ([exn:fail? (lambda (e) (log "deliver: EXN ~a" (exn-message e)))])
           (define post (cast (vtfn cwv 32) _fpointer (_fun _pointer _pointer -> _int32)))
-          (define hr (post cwv (wstr (native-delivery-json js))))
+          ;; PostWebMessageAsJson consumes a borrowed input string.
+          ;; Keep it alive for the synchronous COM call, then free it
+          ;; even if the call raises.
+          (define hr (call-with-wstr (native-delivery-json js) (lambda (payload) (post cwv payload))))
           (trace "deliver: post hr=0x~x" (bitwise-and hr #xffffffff))))
       (loop))))
 
@@ -849,7 +872,8 @@
                  #f
                  (make-async-channel #f)
                  on-close
-                 appearance))
+                 appearance
+                 #f))
   (define instance (GetModuleHandleW #f))
 
   ;; controller callback: AddRef both interfaces into the handle, Navigate,
@@ -857,10 +881,10 @@
   ;; (the reason Tauri uses http://tauri.localhost on Windows), so the page
   ;; loads from http://glaze.localhost/ and the resource filter intercepts
   ;; it before any network access.
-  (define url-ptr
-    (wstr (if native-transport
-              (native-origin-url url)
-              url)))
+  (define initial-url
+    (if native-transport
+        (native-origin-url url)
+        url))
   (define ctrl-handler
     (make-com-handler
      IID-CtrlHandler
@@ -923,7 +947,8 @@
                     (add-script cwv (wstr native-bootstrap-js) #f)
                     (define add-filter
                       (cast (vtfn cwv 57) _fpointer (_fun _pointer _pointer _int -> _int32)))
-                    (add-filter cwv (wstr "http://glaze.localhost/*") 0) ; WEB_RESOURCE_CONTEXT_ALL
+                    (call-with-wstr "http://glaze.localhost/*"
+                                    (lambda (p) (add-filter cwv p 0))) ; WEB_RESOURCE_CONTEXT_ALL
                     (define wrr-handler
                       (make-com-event-handler IID-WebResourceHandler
                                               (lambda (_sender args)
@@ -963,7 +988,7 @@
                        (unless (unbox (win:webview-closed?-box wv))
                          (async-channel-put (win:webview-deliver-queue wv) js)))))
                   (define nav (cast (vtfn cwv 5) _fpointer (_fun _pointer _pointer -> _int32)))
-                  (define nav-hr (nav cwv url-ptr))
+                  (define nav-hr (call-with-wstr initial-url (lambda (p) (nav cwv p))))
                   (trace "Navigate hr=0x~x" (bitwise-and nav-hr #xffffffff))
                   (cond
                     [(negative? nav-hr)
@@ -1039,18 +1064,20 @@
         (log "warning: no APPLICATION icon group in the executable; window uses the default icon"))
 
       (define hwnd
-        (CreateWindowExW 0
-                         class-name
-                         (wstr title)
-                         WS_OVERLAPPEDWINDOW
-                         CW_USEDEFAULT
-                         CW_USEDEFAULT
-                         width
-                         height
-                         0
-                         #f
-                         instance
-                         #f))
+        (call-with-wstr title
+                        (lambda (title-ptr)
+                          (CreateWindowExW 0
+                                           class-name
+                                           title-ptr
+                                           WS_OVERLAPPEDWINDOW
+                                           CW_USEDEFAULT
+                                           CW_USEDEFAULT
+                                           width
+                                           height
+                                           0
+                                           #f
+                                           instance
+                                           #f))))
       (unless hwnd
         (error 'open-webview "CreateWindowExW failed"))
       (set-box! (win:webview-hwnd-box wv) hwnd)
@@ -1148,7 +1175,7 @@
   (define cwv (win:webview-cwv-box wv))
   (when cwv
     (define nav (cast (vtfn cwv 5) _fpointer (_fun _pointer _pointer -> _int32)))
-    (nav cwv (wstr url))))
+    (call-with-wstr url (lambda (p) (nav cwv p)))))
 
 ;; Verification APIs: synchronous getters against the retained interface.
 (define title (lambda (wv) ((cwv-getter 48) (win:webview-cwv-box wv)))) ; get_DocumentTitle
@@ -1226,7 +1253,7 @@
 
 (define (set-title! wv t)
   (define hwnd (unbox (win:webview-hwnd-box wv)))
-  (and hwnd SetWindowTextW (SetWindowTextW hwnd (wstr t))))
+  (and hwnd SetWindowTextW (call-with-wstr t (lambda (p) (SetWindowTextW hwnd p)))))
 
 (define (set-size! wv width height)
   (define hwnd (unbox (win:webview-hwnd-box wv)))
@@ -1306,16 +1333,13 @@
 
 ;; ---- menu bar ----
 ;; A Win32 HMENU attached with SetMenu; selections arrive as WM_COMMAND with
-;; the menu id in LOWORD(wParam), dispatched through the id-allocator to the
+;; the menu id in LOWORD(wParam), dispatched through the window's table to the
 ;; Racket thunk. Accelerators are display-only here ("Ctrl+O" shows
 ;; right-aligned in the item; wiring real keys needs an accelerator table +
 ;; TranslateAccelerator in the pump — documented v1 limitation).
 
-(define menu-sema (make-semaphore 1))
-(define menu-allocator (make-id-allocator))
-
-(define (menu-action-lookup id)
-  (call-with-semaphore menu-sema (lambda () (id-allocator-lookup menu-allocator id))))
+;; One installed menu and its callback table belong to one HWND.
+(struct window-menu (handle actions) #:transparent)
 
 (define MF_STRING #x00000000)
 (define MF_SEPARATOR #x00000800)
@@ -1335,35 +1359,77 @@
 (define DrawMenuBar
   (and user32 (get-ffi-obj "DrawMenuBar" user32 (_fun _pointer -> _bool) (lambda () #f))))
 
-(define (win-build-menu! m)
+(define (win-build-menu! m register!)
   (define hmenu (CreateMenu))
-  (for ([e (in-list (menu-items m))])
-    (cond
-      [(menu-separator? e) (AppendMenuW hmenu MF_SEPARATOR 0 #f)]
-      [else
-       (define id
-         (call-with-semaphore menu-sema
-                              (lambda ()
-                                (id-allocator-register! menu-allocator (menu-item-action e)))))
-       (define label
-         (if (menu-item-accel e)
-             (format "~a\t~a" (menu-item-label e) (menu-item-accel e))
-             (menu-item-label e)))
-       (AppendMenuW hmenu MF_STRING id (wstr label))]))
-  hmenu)
+  (unless hmenu
+    (error 'set-menu! "CreateMenu failed"))
+  (with-handlers ([exn:fail? (lambda (e)
+                               (DestroyMenu hmenu)
+                               (raise e))])
+    (for ([e (in-list (menu-items m))])
+      (unless (cond
+                [(menu-separator? e) (AppendMenuW hmenu MF_SEPARATOR 0 #f)]
+                [else
+                 (define id (register! (menu-item-action e)))
+                 (define label
+                   (if (menu-item-accel e)
+                       (format "~a\t~a" (menu-item-label e) (menu-item-accel e))
+                       (menu-item-label e)))
+                 (call-with-wstr label (lambda (p) (AppendMenuW hmenu MF_STRING id p)))])
+        (error 'set-menu! "AppendMenuW failed")))
+    hmenu))
 
 (define (set-menu! wv menus)
   (define hwnd (unbox (win:webview-hwnd-box wv)))
-  (unless (and hwnd CreateMenu AppendMenuW SetMenuW)
+  (unless (and hwnd CreateMenu DestroyMenu AppendMenuW SetMenuW DrawMenuBar)
     (error 'set-menu! "Win32 menu API unavailable"))
+  (define actions (make-hasheqv))
+  (define next-id 1)
+  (define (register! action)
+    (when (> next-id #xFFFF)
+      (error 'set-menu! "menu exceeds Win32 command ID capacity"))
+    (define id next-id)
+    (set! next-id (add1 next-id))
+    (hash-set! actions id action)
+    id)
   (define menubar (CreateMenu))
-  (for ([m (in-list menus)])
-    (unless (menu? m)
-      (error 'set-menu! "expected a menu? value, got: ~a" m))
-    (define hsub (win-build-menu! m))
-    (AppendMenuW menubar MF_POPUP (cast hsub _pointer _uintptr) (wstr (menu-title m))))
-  (unless (and (SetMenuW hwnd menubar) (DrawMenuBar hwnd))
-    (error 'set-menu! "SetMenu failed"))
+  (unless menubar
+    (error 'set-menu! "CreateMenu failed"))
+  (define installed? #f)
+  (dynamic-wind
+   void
+   (lambda ()
+     (for ([m (in-list menus)])
+       (unless (menu? m)
+         (error 'set-menu! "expected a menu? value, got: ~a" m))
+       (define hsub (win-build-menu! m register!))
+       (define attached? #f)
+       (dynamic-wind
+        void
+        (lambda ()
+          (unless (call-with-wstr (menu-title m)
+                                  (lambda (p)
+                                    (AppendMenuW menubar MF_POPUP (cast hsub _pointer _uintptr) p)))
+            (error 'set-menu! "AppendMenuW submenu failed"))
+          (set! attached? #t))
+        (lambda ()
+          (unless attached?
+            (DestroyMenu hsub)))))
+     (define previous (win:webview-menu-state wv))
+     (unless (SetMenuW hwnd menubar)
+       (error 'set-menu! "SetMenu failed"))
+     ;; SetMenu does not destroy the detached old menu. The new callback
+     ;; table becomes active only after installation succeeds.
+     (set! installed? #t)
+     (set-win:webview-menu-state! wv (window-menu menubar actions))
+     (when previous
+       (DestroyMenu (window-menu-handle previous)))
+     ;; A redraw failure does not undo the successful SetMenu.
+     (unless (DrawMenuBar hwnd)
+       (error 'set-menu! "DrawMenuBar failed")))
+   (lambda ()
+     (unless installed?
+       (DestroyMenu menubar))))
   (void))
 
 (define (closed? wv)

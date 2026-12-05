@@ -67,6 +67,11 @@ jobs:
           test -s "$RUNNER_TEMP/compliance/glaze-sbom.cdx.json"
           test -s "$RUNNER_TEMP/compliance/glaze-notices.txt"
 
+      - name: Release checksum regression tests
+        if: matrix.os == 'ubuntu-24.04' && matrix.racket-version == '9.3'
+        shell: bash
+        run: bash scripts/test-release-checksums.sh
+
       - name: Release version preflight
         if: matrix.os == 'ubuntu-24.04' && matrix.racket-version == '9.3'
         shell: bash
@@ -419,19 +424,34 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb
+          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb xdotool
           chmod +x sampleapp/dist/sampleapp.AppImage
-          set +e
-          timeout 10 xvfb-run -a sampleapp/dist/sampleapp.AppImage \
-            --appimage-extract-and-run > "$RUNNER_TEMP/appimage.log" 2>&1
-          status=$?
-          set -e
-          if [ "$status" -ne 124 ]; then
-            cat "$RUNNER_TEMP/appimage.log"
-            echo "AppImage exited before the timeout (status $status)" >&2
+          # A quiet application is valid. Verify that the packaged process
+          # actually maps its expected native window on this Xvfb display.
+          if ! timeout 40 xvfb-run -a bash -eu -c '
+            "$1" --appimage-extract-and-run > "$2" 2>&1 &
+            app_pid=$!
+            trap "kill $app_pid 2>/dev/null || true; wait $app_pid 2>/dev/null || true" EXIT
+            for attempt in $(seq 1 30); do
+              if ! kill -0 "$app_pid" 2>/dev/null; then
+                echo "AppImage exited before mapping its window" >&2
+                exit 1
+              fi
+              if xdotool search --onlyvisible --name "^sampleapp$" >/dev/null 2>&1; then
+                sleep 2
+                kill -0 "$app_pid"
+                xdotool search --onlyvisible --name "^sampleapp$" >/dev/null
+                echo "AppImage mapped its native window and remained running"
+                exit 0
+              fi
+              sleep 1
+            done
+            echo "AppImage window was not mapped within 30 attempts" >&2
+            exit 1
+          ' bash "$PWD/sampleapp/dist/sampleapp.AppImage" "$RUNNER_TEMP/appimage.log"; then
+            cat "$RUNNER_TEMP/appimage.log" 2>/dev/null || true
             exit 1
           fi
-          test -s "$RUNNER_TEMP/appimage.log"
 
       - name: Zero-env cold launch + packaged invoke/SSE acceptance (glaze#131, G4)
         if: runner.os == 'Linux'

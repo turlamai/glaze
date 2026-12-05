@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-05
+
+### Runtime reliability fixes
+
+- Reject unsafe dot-only window-state identifiers and malformed persisted
+  JSON with trailing data.
+- Require an exact native-resource origin boundary and contain invalid
+  decoded path components without throwing through resource callbacks.
+- Release temporary Windows UTF-16 inputs after synchronous native calls,
+  including bridge messages, resource responses, navigation, window titles
+  and menu labels.
+- Scope Windows menu commands and native menu ownership to each window;
+  release replaced menus, preserve the installed menu after construction
+  failure, and cover replacement and multi-window isolation in native E2E.
+- Strengthen the Linux AppImage launch gate by observing the visible
+  native window and process liveness rather than requiring log output.
+- Verify each release asset against its original producer checksum before
+  publishing the final SHA256SUMS; test the verification gate in regular CI.
+
+
 - Reuse Keel 0.4 SemVer precedence (new minimum dependency); correct non-decimal prerelease identifier ordering, preserve Glaze update channels and the signed JSON format.
 
 - Security: verify signed update payload bytes and expected key ID before parsing manifest JSON; keep the unverified inspection API and v1 wire format unchanged.

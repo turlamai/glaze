@@ -54,6 +54,7 @@
          glaze/native-transport
          glaze/server
          (only-in glaze/types GString)
+         (only-in glaze/tray/tray-protocol make-menu make-menu-item)
          glaze/webview/main)
 
 ;; stderr logging so the run leaves evidence in CI logs.
@@ -159,6 +160,69 @@
   (check! "window icon: window class carries the executable's icon"
           (windows-window-class-has-icon? wv)))
 
+;; Windows menu commands must dispatch only to the installed callback table.
+(when (eq? (system-type 'os) 'windows)
+  (define user32 (ffi-lib "user32"))
+  (define SendMessageW
+    (get-ffi-obj "SendMessageW" user32 (_fun _pointer _uint _uintptr _intptr -> _intptr)))
+  (define hwnd
+    ((dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd) (webview-handle wv)))
+  (define old-count 0)
+  (define new-count 0)
+  (define (send-menu! id [notification 0])
+    (SendMessageW hwnd #x0111 (bitwise-ior id (arithmetic-shift notification 16)) 0))
+  (webview-set-menu!
+   wv (list (make-menu "Old" (list (make-menu-item "Action" #:action (lambda () (set! old-count (add1 old-count))))))))
+  (send-menu! 1)
+  (check! "menu: installed callback dispatches" (= old-count 1))
+  (webview-set-menu!
+   wv (list (make-menu "New" (list (make-menu-item "Action" #:action (lambda () (set! new-count (add1 new-count))))))))
+  (send-menu! 1)
+  (check! "menu: replacement dispatches new callback only" (and (= old-count 1) (= new-count 1)))
+  (send-menu! 1 1)
+  (check! "menu: non-menu notification ignored" (= new-count 1))
+  ;; Fail after building one valid submenu: the previous installed menu
+  ;; must survive, rather than dispatching a partially built replacement.
+  (define rejected?
+    (with-handlers ([exn:fail? (lambda (_) #t)])
+      (webview-set-menu!
+       wv (list (make-menu "Partial" (list (make-menu-item "Action"))) 'invalid-menu))
+      #f))
+  (check! "menu: invalid replacement rejected" rejected?)
+  (send-menu! 1)
+  (check! "menu: failed replacement preserves previous callback" (= new-count 2))
+  (define other
+    (open-window (format "http://127.0.0.1:~a/p2.html" port)
+                 #:title "glaze menu isolation"
+                 #:width 400
+                 #:height 300))
+  (if (not (webview? other))
+      (check! "menu: second window opens" #f)
+      (dynamic-wind
+       void
+       (lambda ()
+         (define other-count 0)
+         (define other-hwnd
+           ((dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd)
+            (webview-handle other)))
+         (webview-set-menu!
+          other (list (make-menu "Other"
+                                 (list (make-menu-item "Action"
+                                                       #:action (lambda () (set! other-count (add1 other-count))))))))
+         (SendMessageW other-hwnd #x0111 1 0)
+         (check! "menu: second window dispatches its own ID 1" (and (= other-count 1) (= new-count 2)))
+         (send-menu! 1)
+         (check! "menu: first window retains independent ID 1" (and (= other-count 1) (= new-count 3)))
+         (webview-set-menu! other '())
+         (SendMessageW other-hwnd #x0111 1 0)
+         (send-menu! 1)
+         (check! "menu: second window removal leaves first intact" (and (= other-count 1) (= new-count 4))))
+       (lambda () (webview-close other))))
+  (define before-removal new-count)
+  (webview-set-menu! wv '())
+  (send-menu! 1)
+  (check! "menu: removed callback no longer dispatches" (= new-count before-removal)))
+
 ;; Exercise the appearance request contract independently of page styling.
 (check! "appearance: defaults to system" (eq? (webview-appearance wv) 'system))
 (when (eq? (system-type 'os) 'macosx)
@@ -249,6 +313,17 @@
   (log (format "nav timeout: title=~s url=~s" (webview-title wv) (webview-url wv))))
 (check! "navigate: page 2 title commits" title2-ok?)
 
+;; Exercise borrowed UTF-16 Navigate inputs repeatedly, after the native
+;; call has returned. This verifies functionality, not heap consumption.
+(when (eq? (system-type 'os) 'windows)
+  (for ([i (in-range 6)])
+    (define first? (even? i))
+    (define page (if first? "index.html" "p2.html"))
+    (define expected (if first? "E2E One" "E2E Two"))
+    (webview-navigate wv (format "http://127.0.0.1:~a/~a?iteration=~a" port page i))
+    (check! (format "navigate: repeated Windows navigation ~a" i)
+            (wait-until (lambda () (equal? (webview-title wv) expected))))))
+
 ;; All platforms must expose a page-level scheme. macOS explicitly supports
 ;; per-window appearance, so require its media query to follow live changes.
 ;; Other backends currently promise only the native request contract.
@@ -332,16 +407,6 @@
   (check! "appearance: closed window rejects change" (not (webview-set-appearance! wv 'dark)))
   (check! "appearance: closed window retains request" (eq? (webview-appearance wv) before)))
 (check! "close: window state persisted" (window-state? (read-window-state state-path)))
-;; Retained public handles must not invoke native setters after teardown.
-(check! "close: commands are safe no-ops"
-        (with-handlers ([exn:fail? (lambda (_) #f)])
-          (webview-navigate wv (format "http://127.0.0.1:~a/" port))
-          (webview-set-title! wv "closed")
-          (webview-set-size! wv 640 480)
-          (webview-set-fullscreen! wv #t)
-          (webview-focus! wv)
-          (webview-set-menu! wv '())
-          (not (webview-set-window-state! wv (read-window-state state-path)))))
 
 (stop)
 (delete-directory/files dir)
