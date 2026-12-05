@@ -276,7 +276,19 @@ html[data-theme="dark"] .kit-kicker { color: var(--kit-accent); }
     border-color: var(--kit-border-strong);
     background: var(--kit-surface);
 }
-.kit-icon-btn svg { width: 17px; height: 17px; }
+.kit-icon-btn svg { width: 17px; height: 17px; flex: none; }
+
+/* Public navigation controls never shrink or display both theme icons. */
+.kit-theme-toggle { flex: 0 0 34px; min-width: 34px; padding: 0; }
+html[data-theme="light"] .kit-theme-toggle .kit-icon-moon,
+html[data-theme="dark"] .kit-theme-toggle .kit-icon-sun { display: none; }
+@media (max-width: 420px) {
+    .kit-nav-inner { gap: 8px; }
+    .kit-brand { min-width: 0; gap: 6px; }
+    .kit-brand > span { overflow-wrap: anywhere; }
+    .kit-nav-actions { flex: none; }
+    .kit-lang-btn { padding-inline: 8px; }
+}
 
 /* ---------- Language dropdown ---------- */
 .kit-lang { position: relative; }
