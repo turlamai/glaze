@@ -817,6 +817,59 @@
                 "capability-denied"))
 (delete-directory/files pw-dir)
 
+;; ---- Windows native lifecycle: overlapping windows and reopen ----
+;; Independent transports keep each window's bridge and resource handlers
+;; distinct. Close one while the other is live, then reopen a fresh pair.
+(when (eq? (system-type 'os) 'windows)
+  (define lifecycle-dir (make-temporary-file "glaze-win-lifecycle-~a" 'directory))
+  (define baseline (windows-handler-count))
+  (define options-baseline (windows-options-count))
+  (define (with-native-window proc)
+    (define transport (start-native-transport #:api '() #:public-dir lifecycle-dir))
+    (dynamic-wind
+     void
+     (lambda ()
+       (define w (open-webview (native-app-origin)
+                               #:title "Windows lifecycle"
+                               #:width 400
+                               #:height 300
+                               #:native-transport transport))
+       (dynamic-wind void (lambda () (proc w)) (lambda () (webview-close w))))
+     (lambda () (native-transport-shutdown! transport))))
+  (dynamic-wind
+   void
+   (lambda ()
+     (call-with-output-file
+      (build-path lifecycle-dir "index.html")
+      (lambda (o) (display "<!doctype html><title>Lifecycle ready</title>" o)))
+     (for ([cycle (in-range 2)])
+       (with-native-window
+        (lambda (first)
+          (with-native-window
+           (lambda (second)
+             (check! "lifecycle: both windows loaded"
+                     (wait-until (lambda ()
+                                   (and (equal? (webview-title first) "Lifecycle ready")
+                                        (equal? (webview-title second) "Lifecycle ready")))
+                                 30))
+             (check! "lifecycle: two windows own four event handlers"
+                     (= (windows-handler-count) (+ baseline 4)))
+             (define closing (if (zero? cycle) first second))
+             (define surviving (if (zero? cycle) second first))
+             (webview-close closing)
+             (check! "lifecycle: closing one window releases only its handlers"
+                     (wait-until (lambda () (= (windows-handler-count) (+ baseline 2))) 5))
+             (check! "lifecycle: surviving native window remains usable"
+                     (and (not (webview-closed? surviving))
+                          (equal? (webview-title surviving) "Lifecycle ready")))))))
+       (check! "lifecycle: event handlers return to baseline after pair closes"
+               (wait-until (lambda () (= (windows-handler-count) baseline)) 5))
+       (check! "lifecycle: completion handlers retire after reopen"
+               (wait-until (lambda () (zero? (windows-completion-count))) 5))
+       (check! "lifecycle: options return to baseline after pair closes"
+               (wait-until (lambda () (<= (windows-options-count) options-baseline)) 10))))
+   (lambda () (delete-directory/files lifecycle-dir))))
+
 ;; ---- native CSP enforcement (all desktop hosts) ----
 ;; An external same-origin script must execute and report whether the
 ;; inline script ran. Merely loading the page or inspecting headers does

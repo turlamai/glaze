@@ -421,8 +421,11 @@
      S_OK]
     [else
      (ptr-set! out _pointer 0 #f)
-     (when vp (CoTaskMemFree vp))
-     (if (negative? hr) hr (- #x80004005 #x100000000))]))
+     (when vp
+       (CoTaskMemFree vp))
+     (if (negative? hr)
+         hr
+         (- #x80004005 #x100000000))]))
 (define (options-put-ignore self value)
   S_OK)
 (define (options-get-false self out)
@@ -1109,19 +1112,18 @@
                        LR_SHARED))
       (define wc
         (cast (malloc (ctype-sizeof _WNDCLASSEXW) 'raw _pointer) _pointer _WNDCLASSEXW-pointer))
-      (dynamic-wind
-       void
-       (lambda ()
-         (memset wc 0 (ctype-sizeof _WNDCLASSEXW))
-         (set-WNDCLASSEXW-cbSize! wc (ctype-sizeof _WNDCLASSEXW))
-         (set-WNDCLASSEXW-lpfnWndProc! wc wndproc-cptr)
-         (set-WNDCLASSEXW-hInstance! wc instance)
-         (set-WNDCLASSEXW-lpszClassName! wc class-name)
-         ;; Class icons are shared (LR_SHARED), so Windows owns their lifetime.
-         (set-WNDCLASSEXW-hIcon! wc big-icon)
-         (set-WNDCLASSEXW-hIconSm! wc small-icon)
-         (RegisterClassExW wc))
-       (lambda () (free wc)))
+      (dynamic-wind void
+                    (lambda ()
+                      (memset wc 0 (ctype-sizeof _WNDCLASSEXW))
+                      (set-WNDCLASSEXW-cbSize! wc (ctype-sizeof _WNDCLASSEXW))
+                      (set-WNDCLASSEXW-lpfnWndProc! wc wndproc-cptr)
+                      (set-WNDCLASSEXW-hInstance! wc instance)
+                      (set-WNDCLASSEXW-lpszClassName! wc class-name)
+                      ;; Class icons are shared (LR_SHARED), so Windows owns their lifetime.
+                      (set-WNDCLASSEXW-hIcon! wc big-icon)
+                      (set-WNDCLASSEXW-hIconSm! wc small-icon)
+                      (RegisterClassExW wc))
+                    (lambda () (free wc)))
       (unless big-icon
         (log "warning: no APPLICATION icon group in the executable; window uses the default icon"))
 
