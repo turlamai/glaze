@@ -688,6 +688,13 @@
 (check! "close: URL unavailable" (not (webview-url ntw)))
 (check! "close: capture unavailable" (not (webview-capture! ntw)))
 (check! "close: geometry unavailable" (not (webview-window-state ntw)))
+(when (eq? (system-type 'os) 'windows)
+  ;; Keep the transport alive during close; late WebView2 callbacks must
+  ;; not retain a usable interface or require a second Release.
+  (webview-close ntw)
+  (check! "close: repeated Windows native close is safe" (webview-closed? ntw))
+  (check! "close: repeated Windows close leaves title unavailable" (not (webview-title ntw)))
+  (check! "close: repeated Windows close leaves URL unavailable" (not (webview-url ntw))))
 (define sd1-thread (thread (lambda () (native-transport-shutdown! nt))))
 (check! "teardown: shutdown returns promptly" (sync/timeout 10 sd1-thread))
 (define stats-after-shutdown (native-transport-stats nt))
