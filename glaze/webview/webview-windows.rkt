@@ -564,8 +564,7 @@
 (define GetModuleHandleW
   (get-ffi-obj "GetModuleHandleW" kernel32 (_fun _pointer -> _pointer) (lambda () #f)))
 (define CoInitialize (get-ffi-obj "CoInitialize" ole32 (_fun _pointer -> _int32) (lambda () #f)))
-(define GetCurrentThreadId
-  (get-ffi-obj "GetCurrentThreadId" kernel32 (_fun -> _uint32)))
+(define GetCurrentThreadId (get-ffi-obj "GetCurrentThreadId" kernel32 (_fun -> _uint32)))
 (define webview-apartment (make-com-apartment))
 (define (ensure-webview-apartment!)
   (unless CoInitialize
