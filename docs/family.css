@@ -1,4 +1,4 @@
-/* site-kit v1.0.4 — generated from github.com/turlamai/site-kit; do not edit per-site. */
+/* site-kit v1.1.0 — generated from github.com/turlamai/site-kit; do not edit per-site. */
 /* ============================================================
    site-kit family.css — jrtx.site family design system
    Single source of truth: github.com/turlamai/site-kit
@@ -276,7 +276,19 @@ html[data-theme="dark"] .kit-kicker { color: var(--kit-accent); }
     border-color: var(--kit-border-strong);
     background: var(--kit-surface);
 }
-.kit-icon-btn svg { width: 17px; height: 17px; }
+.kit-icon-btn svg { width: 17px; height: 17px; flex: none; }
+
+/* Public navigation controls never shrink or display both theme icons. */
+.kit-theme-toggle { flex: 0 0 34px; min-width: 34px; padding: 0; }
+html[data-theme="light"] .kit-theme-toggle .kit-icon-moon,
+html[data-theme="dark"] .kit-theme-toggle .kit-icon-sun { display: none; }
+@media (max-width: 420px) {
+    .kit-nav-inner { gap: 8px; }
+    .kit-brand { min-width: 0; gap: 6px; }
+    .kit-brand > span { overflow-wrap: anywhere; }
+    .kit-nav-actions { flex: none; }
+    .kit-lang-btn { padding-inline: 8px; }
+}
 
 /* ---------- Language dropdown ---------- */
 .kit-lang { position: relative; }
@@ -731,4 +743,47 @@ html[data-theme="dark"] .kit-accent-word { color: var(--kit-accent); }
     border-radius: 999px;
     background: var(--kit-surface-2);
     color: var(--kit-text-2);
+}
+
+/* ---------- Product story and evidence (opt-in) ---------- */
+.kit-story {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    align-items: center;
+    gap: clamp(24px, 5vw, 64px);
+}
+.kit-story > * { min-width: 0; }
+.kit-showcase { margin: 0; min-width: 0; }
+.kit-showcase-media {
+    background: var(--kit-surface);
+    border: 1px solid var(--kit-border);
+    border-radius: var(--kit-radius-l);
+    padding: clamp(8px, 2vw, 20px);
+}
+.kit-showcase-media > img, .kit-showcase-media > video {
+    width: 100%;
+    height: auto;
+    border-radius: var(--kit-radius-m);
+}
+.kit-showcase figcaption {
+    margin-top: 12px;
+    color: var(--kit-text-2);
+    font-size: .875rem;
+    line-height: 1.55;
+}
+.kit-facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+    gap: 20px;
+    margin: 24px 0 0;
+}
+.kit-facts > div {
+    min-width: 0;
+    padding-block: 12px;
+    border-top: 1px solid var(--kit-border);
+}
+.kit-facts dt { font-weight: 650; }
+.kit-facts dd { margin: 6px 0 0; color: var(--kit-text-2); overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+    .kit-story { grid-template-columns: minmax(0, 1fr); }
 }
