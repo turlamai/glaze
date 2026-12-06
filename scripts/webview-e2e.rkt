@@ -870,6 +870,63 @@
                (wait-until (lambda () (<= (windows-options-count) options-baseline)) 10))))
    (lambda () (delete-directory/files lifecycle-dir))))
 
+;; ---- Windows profile appearance: observe the actual page media query ----
+;; Do not modify a caller-configured shared profile in the test.
+(when (and (eq? (system-type 'os) 'windows) (not (getenv "GLAZE_WEBVIEW2_DATA_DIR")))
+  (define theme-dir (make-temporary-file "glaze-win-theme-~a" 'directory))
+  (define (with-theme-window proc)
+    (define transport (start-native-transport #:api '() #:public-dir theme-dir))
+    (dynamic-wind
+     void
+     (lambda ()
+       (define w
+         (open-webview (native-app-origin)
+                       #:title "Windows appearance"
+                       #:width 400
+                       #:height 300
+                       #:native-transport transport))
+       (dynamic-wind void (lambda () (proc w)) (lambda () (webview-close w))))
+     (lambda () (native-transport-shutdown! transport))))
+  (define (observes-theme? w mode)
+    (wait-until (lambda () (equal? (webview-title w) (format "scheme-~a" mode))) 10))
+  (dynamic-wind
+   void
+   (lambda ()
+     (call-with-output-file
+      (build-path theme-dir "index.html")
+      (lambda (out)
+        (display (string-append "<!doctype html><title>pending</title>"
+                                "<script>const mq=matchMedia('(prefers-color-scheme: dark)');"
+                                "function report(){document.title=mq.matches?'scheme-dark':'scheme-light';}"
+                                "mq.addEventListener('change',report);report();</script>")
+                 out)))
+     (with-theme-window
+      (lambda (a)
+        (with-theme-window
+         (lambda (b)
+           (check! "theme: both media queries loaded"
+                   (wait-until (lambda ()
+                                 (and (member (webview-title a) '("scheme-dark" "scheme-light"))
+                                      (member (webview-title b) '("scheme-dark" "scheme-light"))))))
+           (define system-a (webview-title a))
+           (define light? (webview-set-appearance! a 'light))
+           (define dark? (webview-set-appearance! b 'dark))
+           (log (format "theme: explicit caption requests light=~s dark=~s" light? dark?))
+           (when light?
+             (check! "theme: light observed by first page" (observes-theme? a 'light)))
+           (when dark?
+             (check! "theme: dark observed by second page" (observes-theme? b 'dark)))
+           (when (and light? dark?)
+             (check! "theme: independent profiles retain opposite schemes"
+                     (and (observes-theme? a 'light) (observes-theme? b 'dark)))
+             (check! "theme: live dark switch accepted" (webview-set-appearance! a 'dark))
+             (check! "theme: live media-query change" (observes-theme? a 'dark))
+             (check! "theme: second window remains dark" (observes-theme? b 'dark)))
+           (check! "theme: restore system accepted" (webview-set-appearance! a 'system))
+           (check! "theme: system restores original media query"
+                   (wait-until (lambda () (equal? (webview-title a) system-a)) 10)))))))
+   (lambda () (delete-directory/files theme-dir))))
+
 ;; ---- native CSP enforcement (all desktop hosts) ----
 ;; An external same-origin script must execute and report whether the
 ;; inline script ran. Merely loading the page or inspecting headers does
