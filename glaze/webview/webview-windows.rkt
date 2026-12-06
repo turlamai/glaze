@@ -173,6 +173,9 @@
 ;; when in-flight controller work is aborted by parent-window destruction.
 (define E_ABORT (- #x80004004 #x100000000))
 (define IID-IUnknown (bytes 0 0 0 0 0 0 0 0 #xC0 0 0 0 0 0 0 #x46))
+;; Official SDK 1.0.2903.40, x64 and ARM64 ABI probe run 47593938424.
+(define IID-CoreWebView2-13
+  (bytes #xA8 #x09 #x5F #xF7 #x7E #x66 #x83 #x49 #x88 #xD6 #xC8 #x77 #x3F #x31 #x5E #x84))
 ;; ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler
 (define IID-EnvHandler
   (bytes #x89 #x33 #x8A #x4E #xC9 #xD8 #x42 #x32 #x9C #x0E #x9C #xCB #x5B #x9F #x79 #xF5))
@@ -641,6 +644,8 @@
                   [deliver-queue #:mutable]
                   on-close
                   [appearance #:mutable]
+                  isolated-profile?
+                  theme-dirty?-box
                   [menu-state #:mutable])
   #:transparent)
 
@@ -650,9 +655,8 @@
 ;; E_ABORT. Each open gets its own folder; GLAZE_WEBVIEW2_DATA_DIR still
 ;; selects a stable path for products that want a shared cache.
 (define webview2-data-counter (box 0))
-(define (new-webview2-data-folder)
-  (or (let ([configured (getenv "GLAZE_WEBVIEW2_DATA_DIR")])
-        (and configured (string->path configured)))
+(define (new-webview2-data-folder configured)
+  (or (and configured (string->path configured))
       (let ()
         (set-box! webview2-data-counter (add1 (unbox webview2-data-counter)))
         (build-path (find-system-path 'temp-dir)
@@ -687,7 +691,9 @@
        [(or (= msg WM_SETTINGCHANGE) (= msg WM_THEMECHANGED))
         (define wv (hash-ref wndprocs (cast hwnd _pointer _uintptr) #f))
         (when wv
-          (apply-titlebar-theme! hwnd (win:webview-appearance wv)))
+          (apply-titlebar-theme! hwnd (win:webview-appearance wv))
+          ;; Defer COM calls outside the native window callback.
+          (set-box! (win:webview-theme-dirty?-box wv) #t))
         (DefWindowProcW hwnd msg w l)]
        [(= msg WM_COMMAND)
         ;; Menu bar selection: LOWORD(wParam) is the menu id.
@@ -782,6 +788,47 @@
           _fpointer
           (_fun _pointer (p : (_ptr o _pointer)) -> (r : _int32) -> (values r p))))
   (fn obj))
+
+;; A Profile is shared by WebViews using that profile identity. Do not
+;; mutate a caller-selected shared data directory. QueryInterface and
+;; get_Profile both return owned interface references.
+;; Return applied / unsupported / shared / failed, not a blanket success.
+(define (apply-page-theme! wv mode)
+  (define cwv (win:webview-cwv-box wv))
+  (cond
+    [(not (win:webview-isolated-profile? wv)) 'shared]
+    [(not cwv) 'unsupported]
+    [else
+     (define qi
+       (cast (vtfn cwv 0)
+             _fpointer
+             (_fun _pointer _bytes (p : (_ptr o _pointer)) -> (hr : _int32) -> (values hr p))))
+     (define-values (hr extended) (qi cwv IID-CoreWebView2-13))
+     (cond
+       [(= hr E_NOINTERFACE) 'unsupported]
+       [(or (negative? hr) (not extended)) 'failed]
+       [else
+        (dynamic-wind
+         void
+         (lambda ()
+           (define-values (profile-hr profile) (call-with-out extended 105))
+           (cond
+             [(or (negative? profile-hr) (not profile)) 'failed]
+             [else
+              (dynamic-wind
+               void
+               (lambda ()
+                 (define put (cast (vtfn profile 9) _fpointer (_fun _pointer _int32 -> _int32)))
+                 (define scheme
+                   (if (high-contrast-or-unknown?)
+                       0
+                       (case mode
+                         [(light) 1]
+                         [(dark) 2]
+                         [else 0])))
+                 (if (negative? (put profile scheme)) 'failed 'applied))
+               (lambda () (release-com! profile)))]))
+         (lambda () (release-com! extended)))])]))
 
 (define (cwv-getter idx) ; LPCWSTR-returning getters (get_Source / get_DocumentTitle)
   (lambda (cwv)
@@ -960,6 +1007,7 @@
       (raise-argument-error 'open-webview "native-transport?" native-transport)))
   (ensure-webview-apartment!)
 
+  (define configured-data-dir (getenv "GLAZE_WEBVIEW2_DATA_DIR"))
   (define wv
     (win:webview (box #f)
                  #f
@@ -974,6 +1022,8 @@
                  (make-async-channel #f)
                  on-close
                  appearance
+                 (not configured-data-dir)
+                 (box #f)
                  #f))
   (define instance (GetModuleHandleW #f))
 
@@ -1027,6 +1077,9 @@
                   (let ()
                     ;; get_CoreWebView2 supplies an owned out reference.
                     (set-win:webview-cwv-box! wv cwv)
+                    (define page-theme (apply-page-theme! wv (win:webview-appearance wv)))
+                    (when (eq? page-theme 'failed)
+                      (log "initial WebView2 profile appearance failed; retaining native caption"))
                     ;; Size the WebView to the client area (put_Bounds = 6);
                     ;; without this the controller keeps default bounds.
                     (define rc (make-RECT 0 0 0 0))
@@ -1179,7 +1232,7 @@
       (hash-set! wndprocs (cast hwnd _pointer _uintptr) wv)
       (ShowWindow hwnd SW_SHOW)
 
-      (define data-folder (wstr (path->string (new-webview2-data-folder))))
+      (define data-folder (wstr (path->string (new-webview2-data-folder configured-data-dir))))
       (define env-options
         (and (allow-programmatic-playback?)
              CoTaskMemAlloc
@@ -1248,6 +1301,11 @@
                    (not (unbox (win:webview-closed?-box wv))))
           (with-handlers ([exn:fail? (lambda (e) ((current-glaze-error-reporter) e "webview:close"))])
             (close wv)))
+        (when (and (not (unbox (win:webview-closed?-box wv)))
+                   (unbox (win:webview-theme-dirty?-box wv)))
+          (set-box! (win:webview-theme-dirty?-box wv) #f)
+          (when (eq? (apply-page-theme! wv (win:webview-appearance wv)) 'failed)
+            (log "WebView2 profile appearance refresh failed")))
         ;; The same discipline as WKWebView: never invoke the blocking
         ;; transport inbox from a COM callback stack.
         (when (and native-transport (not (unbox (win:webview-closed?-box wv))))
@@ -1360,8 +1418,15 @@
        (not (unbox (win:webview-closed?-box wv)))
        (cond
          [(apply-titlebar-theme! hwnd mode)
-          (set-win:webview-appearance! wv mode)
-          #t]
+          (define result (apply-page-theme! wv mode))
+          (cond
+            [(eq? result 'failed)
+             (apply-titlebar-theme! hwnd (win:webview-appearance wv))
+             (apply-page-theme! wv (win:webview-appearance wv))
+             #f]
+            [else
+             (set-win:webview-appearance! wv mode)
+             #t])]
          [else
           ;; A partial DWM update may have reset the previous caption colors.
           ;; Restore the last accepted request, subject to accessibility.
