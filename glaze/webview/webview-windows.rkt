@@ -52,6 +52,7 @@
          "../native-transport.rkt"
          "../tray/tray-protocol.rkt"
          "../private/com-lifetime.rkt"
+         "../private/com-apartment.rkt"
          "../private/win-stdio.rkt"
          "../private/win32-arch.rkt"
          "../private/windows-capture.rkt")
@@ -563,6 +564,19 @@
 (define GetModuleHandleW
   (get-ffi-obj "GetModuleHandleW" kernel32 (_fun _pointer -> _pointer) (lambda () #f)))
 (define CoInitialize (get-ffi-obj "CoInitialize" ole32 (_fun _pointer -> _int32) (lambda () #f)))
+(define GetCurrentThreadId
+  (get-ffi-obj "GetCurrentThreadId" kernel32 (_fun -> _uint32)))
+(define webview-apartment (make-com-apartment))
+(define (ensure-webview-apartment!)
+  (unless CoInitialize
+    (error 'open-webview "CoInitialize unavailable"))
+  ;; The backend runs in one Racket place on a single native STA. Keep
+  ;; one initialization reference for its lifetime, not one per window.
+  ;; Do not uninitialize on last-window close: pending asynchronous
+  ;; creation callbacks can still hold references and need this apartment.
+  (call-as-atomic
+   (lambda ()
+     (com-apartment-ensure! webview-apartment GetCurrentThreadId (lambda () (CoInitialize #f))))))
 (define GetClientRect
   (get-ffi-obj "GetClientRect" user32 (_fun _pointer _pointer -> _bool) (lambda () #f)))
 
@@ -945,15 +959,7 @@
   (when native-transport
     (unless (native-transport? native-transport)
       (raise-argument-error 'open-webview "native-transport?" native-transport)))
-  ;; Fail before allocating a window if the caller is not in a compatible
-  ;; STA. S_FALSE is a successful nested initialization, not an error.
-  ;; Apartment shutdown is separate from per-window COM interface release:
-  ;; asynchronous creation can still own callbacks after startup failure.
-  (unless CoInitialize
-    (error 'open-webview "CoInitialize unavailable"))
-  (define init-hr (CoInitialize #f))
-  (when (negative? init-hr)
-    (error 'open-webview "CoInitialize failed: 0x~x" (bitwise-and init-hr #xffffffff)))
+  (ensure-webview-apartment!)
 
   (define wv
     (win:webview (box #f)
