@@ -54,6 +54,7 @@
          "../tray/tray-protocol.rkt"
          "../private/com-lifetime.rkt"
          "../private/com-apartment.rkt"
+         "../private/close-completion.rkt"
          "../private/win-stdio.rkt"
          "../private/win32-arch.rkt"
          "../private/windows-capture.rkt")
@@ -1478,7 +1479,9 @@
                  (eq? (win:webview-close-owner wv) (current-thread))
                  (not (win:webview-close-owner wv)))
              'done]
-            [else 'wait])]
+            ;; Capture the owner while selecting the wait action. It can
+            ;; finish or die as soon as the atomic section ends.
+            [else (win:webview-close-owner wv)])]
          [callback?
           (set-box! (win:webview-close-requested?-box wv) #t)
           'deferred]
@@ -1486,9 +1489,13 @@
           (set-win:webview-close-owner! wv (current-thread))
           (set-box! (win:webview-closed?-box wv) #t)
           'close]))))
-  (case action
-    [(wait) (sync (semaphore-peek-evt (win:webview-native-close-done wv))) (void)]
-    [(close)
+  (cond
+    [(thread? action)
+     (unless (eq? (wait-for-close-completion (win:webview-native-close-done wv) action) 'completed)
+       ;; A dead owner may have detached only some native interfaces.
+       ;; Do not assume a second Close or Release is safe.
+       (error 'webview-close "native close owner terminated before teardown completion"))]
+    [(eq? action 'close)
      (finish-close! wv)
      (define pump (win:webview-thread wv))
      (when (and pump (not (eq? (current-thread) pump)))
