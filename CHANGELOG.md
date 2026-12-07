@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows WebView2: retain owned COM interfaces explicitly and release them
+  in dependency order. Use shared callback vtables and reference-counted
+  handler retirement; free synchronous Win32 scratch allocations and avoid
+  one COM initialization reference per window.
+- Windows appearance: apply the requested page color scheme before initial
+  navigation when the runtime exposes the profile API. Refresh it after
+  system theme notifications and preserve title-bar-only fallback on
+  unsupported runtimes. Do not mutate an explicitly configured shared
+  WebView2 data directory's profile preference.
+- Windows startup cancellation: gate callbacks after a failed open, retire
+  late controller/environment completion ownership, and keep the
+  exceptional completion pump independent of the originating application
+  worker's custodian.
+- Windows close: save window geometry before native teardown and notify the
+  application after the teardown attempt. Serialize concurrent close
+  callers, avoid reentrant waits and report an interrupted owner without
+  blindly retrying native releases.
+- Application shutdown: stop admitting new window opens before draining
+  operations already admitted, taking the registered-window snapshot and
+  shutting down transports.
+
+### Runtime policy
+
+- Keep a single Windows STA initialization reference for the owning native
+  thread's lifetime; do not automatically call `CoUninitialize` when the
+  last window closes. Native interface and handler ownership must still
+  retire independently. See [runtime ownership](docs/architecture.md#windows-webview2-ownership)
+  for limits on interrupted teardown, indefinitely blocked owners and
+  explicit backend shutdown.
+
 ## [0.20.0] - 2026-12-05
 
 ### Runtime reliability fixes
