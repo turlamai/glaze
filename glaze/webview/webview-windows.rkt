@@ -815,19 +815,19 @@
            (cond
              [(or (negative? profile-hr) (not profile)) 'failed]
              [else
-              (dynamic-wind
-               void
-               (lambda ()
-                 (define put (cast (vtfn profile 9) _fpointer (_fun _pointer _int32 -> _int32)))
-                 (define scheme
-                   (if (high-contrast-or-unknown?)
-                       0
-                       (case mode
-                         [(light) 1]
-                         [(dark) 2]
-                         [else 0])))
-                 (if (negative? (put profile scheme)) 'failed 'applied))
-               (lambda () (release-com! profile)))]))
+              (dynamic-wind void
+                            (lambda ()
+                              (define put
+                                (cast (vtfn profile 9) _fpointer (_fun _pointer _int32 -> _int32)))
+                              (define scheme
+                                (if (high-contrast-or-unknown?)
+                                    0
+                                    (case mode
+                                      [(light) 1]
+                                      [(dark) 2]
+                                      [else 0])))
+                              (if (negative? (put profile scheme)) 'failed 'applied))
+                            (lambda () (release-com! profile)))]))
          (lambda () (release-com! extended)))])]))
 
 (define (cwv-getter idx) ; LPCWSTR-returning getters (get_Source / get_DocumentTitle)
