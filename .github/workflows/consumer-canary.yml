@@ -1,0 +1,187 @@
+name: Consumer canary
+
+# A real downstream application built against this Glaze checkout, not the
+# application's currently published Glaze pin. Never publish or sign here.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/consumer-canary.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: consumer-canary-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  hackdigest:
+    name: HackDigest (${{ matrix.os }} / ${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x64
+          - os: windows-latest
+            arch: x64
+          - os: macos-latest
+            arch: arm64
+          - os: macos-15-intel
+            arch: x64
+    env:
+      HACKDIGEST_REF: '9d552603bc6de965ee0e1b454fe9f9762fa36662'
+      HACKDIGEST_SELFTEST: '1'
+      GLAZE_NO_STARTUP_DIALOG: '1'
+      WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-glaze
+        with:
+          racket-version: '9.3'
+          racket-architecture: ${{ matrix.arch }}
+      - name: Fetch immutable public consumer source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/hackdigest"
+          git -C "$RUNNER_TEMP/hackdigest" fetch --depth 1 https://github.com/turlamai/hackdigest.git "$HACKDIGEST_REF"
+          git -C "$RUNNER_TEMP/hackdigest" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/hackdigest" rev-parse HEAD)" = "$HACKDIGEST_REF"
+          echo "Glaze checkout: $(git rev-parse HEAD)"
+          echo "HackDigest checkout: $HACKDIGEST_REF"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: '11.3.0'
+          package_json_file: ${{ runner.temp }}/hackdigest/package.json
+          run_install: false
+      - name: Build the pinned consumer frontend
+        working-directory: ${{ runner.temp }}/hackdigest
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Install consumer crypto dependency
+        shell: bash
+        run: raco pkg install --auto --no-docs --skip-installed crypto
+      - name: Verify consumer backend and schema
+        working-directory: ${{ runner.temp }}/hackdigest
+        shell: bash
+        run: |
+          raco test backend/tests/
+          raco glaze schema check --json
+      - name: Build packaged application (non-publishing)
+        working-directory: ${{ runner.temp }}/hackdigest
+        shell: bash
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            raco glaze build --entry backend/main.rkt --name HackDigest --version "$VERSION" --sign - --out dist
+          else
+            raco glaze build --entry backend/main.rkt --name HackDigest --version "$VERSION" --out dist
+          fi
+      - name: Stage Windows WebView2 loader
+        working-directory: ${{ runner.temp }}/hackdigest
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path dist -Recurse -Filter *.dll |
+            Where-Object { $_.DirectoryName -ne (Resolve-Path 'dist').Path } |
+            Copy-Item -Destination (Resolve-Path 'dist').Path -Force
+          if (-not (Test-Path 'dist/HackDigest.exe')) { throw 'packaged exe missing' }
+          if (-not (Test-Path 'dist/WebView2Loader.dll')) { throw 'WebView2 loader missing' }
+      - name: macOS packaged GLZ1 selftest
+        working-directory: ${{ runner.temp }}/hackdigest
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HACKDIGEST_DATA_DIR="$(mktemp -d)"
+          ./dist/HackDigest.app/Contents/MacOS/HackDigest > "$RUNNER_TEMP/native-smoke.log" 2>&1 &
+          app_pid=$!
+          trap 'kill -9 "$app_pid" 2>/dev/null || true' EXIT
+          deadline=$((SECONDS + 120))
+          while kill -0 "$app_pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do sleep 2; done
+          if kill -0 "$app_pid" 2>/dev/null; then
+            cat "$RUNNER_TEMP/native-smoke.log"
+            echo "::error::packaged native selftest timed out"
+            exit 1
+          fi
+          status=0
+          wait "$app_pid" || status=$?
+          cat "$RUNNER_TEMP/native-smoke.log"
+          [ "$status" -eq 0 ] || { echo "::error::packaged native selftest failed ($status)"; exit 1; }
+      - name: Linux packaged GLZ1 selftest
+        working-directory: ${{ runner.temp }}/hackdigest
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HACKDIGEST_DATA_DIR="$(mktemp -d)"
+          test -x dist/bin/HackDigest
+          (cd dist && timeout 120s xvfb-run -a ./bin/HackDigest) 2>&1 | tee "$RUNNER_TEMP/native-smoke.log"
+      - name: Windows packaged GLZ1 selftest
+        working-directory: ${{ runner.temp }}/hackdigest
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:HACKDIGEST_DATA_DIR = Join-Path $env:RUNNER_TEMP 'native-smoke-data'
+          New-Item -ItemType Directory -Path $env:HACKDIGEST_DATA_DIR -Force | Out-Null
+          $out = Join-Path $env:RUNNER_TEMP 'native-smoke.stdout.log'
+          $err = Join-Path $env:RUNNER_TEMP 'native-smoke.stderr.log'
+          $app = (Resolve-Path 'dist/HackDigest.exe').Path
+          $proc = Start-Process -FilePath $app -PassThru -WorkingDirectory (Resolve-Path 'dist').Path -RedirectStandardOutput $out -RedirectStandardError $err
+          $waitStartUtc = [DateTime]::UtcNow
+          $deadline = $waitStartUtc.AddSeconds(120)
+          try {
+            # Poll the OS process table instead of Process.WaitForExit: on
+            # this runner the managed wait reported a false timeout (and a
+            # stale 1601 exit time) while HasExited was true with exit code 0.
+            # A launcher that is gone from the table has exited; the exit code
+            # below is still the gate.
+            while ((Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) -and
+                   ([DateTime]::UtcNow -lt $deadline)) {
+              if ($proc.HasExited) { break }
+              Start-Sleep -Milliseconds 250
+            }
+            $live = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+            if ($live) {
+              Write-Host '::group::Windows packaged process diagnostics'
+              Write-Host "launcher pid=$($live.Id) name=$($live.ProcessName) threads=$($live.Threads.Count) handles=$($live.HandleCount)"
+              $live.Threads | Select-Object -First 20 Id,ThreadState,WaitReason | Format-Table | Out-String | Write-Host
+              Get-CimInstance Win32_Process |
+                Where-Object { $_.ParentProcessId -eq $proc.Id } |
+                Select-Object ProcessId,ParentProcessId,Name |
+                Format-Table | Out-String | Write-Host
+              Write-Host "launcher wait-start-utc=$($waitStartUtc.ToString('o')) wait-end-utc=$([DateTime]::UtcNow.ToString('o'))"
+              Write-Host '::endgroup::'
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+              throw 'packaged native selftest timed out'
+            }
+            for ($i = 0; $i -lt 20 -and -not $proc.HasExited; $i++) {
+              Start-Sleep -Milliseconds 100
+            }
+            if (-not $proc.HasExited) {
+              throw 'launcher left the process table but its exit state is unavailable'
+            }
+            Write-Host "launcher exited code=$($proc.ExitCode) wait-start-utc=$($waitStartUtc.ToString('o')) wait-end-utc=$([DateTime]::UtcNow.ToString('o'))"
+            if ($proc.ExitCode -ne 0) { throw "packaged native selftest failed ($($proc.ExitCode))" }
+          } finally {
+            if (Test-Path $out) { Get-Content $out }
+            if (Test-Path $err) { Get-Content $err }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: consumer-smoke-${{ matrix.os }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/native-smoke*.log
+          if-no-files-found: warn
