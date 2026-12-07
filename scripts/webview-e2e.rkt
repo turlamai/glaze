@@ -664,6 +664,9 @@
 (define windows-options-count
   (and (eq? (system-type 'os) 'windows)
        (dynamic-require 'glaze/webview/webview-windows 'win:live-options-count)))
+(define windows-apartment-activity-count
+  (and (eq? (system-type 'os) 'windows)
+       (dynamic-require 'glaze/webview/webview-windows 'win:apartment-activity-count)))
 (when windows-completion-count
   (check! "open: earlier Windows creation handlers retired"
           (zero? (windows-completion-count))))
@@ -824,6 +827,7 @@
   (define lifecycle-dir (make-temporary-file "glaze-win-lifecycle-~a" 'directory))
   (define baseline (windows-handler-count))
   (define options-baseline (windows-options-count))
+  (define activity-baseline (windows-apartment-activity-count))
   (define (with-native-window proc)
     (define transport (start-native-transport #:api '() #:public-dir lifecycle-dir))
     (dynamic-wind
@@ -854,6 +858,8 @@
                                  30))
              (check! "lifecycle: two windows own four event handlers"
                      (= (windows-handler-count) (+ baseline 4)))
+             (check! "lifecycle: apartment holds both windows and four event handlers"
+                     (>= (windows-apartment-activity-count) (+ activity-baseline 6)))
              (define closing (if (zero? cycle) first second))
              (define surviving (if (zero? cycle) second first))
              (webview-close closing)
@@ -867,7 +873,9 @@
        (check! "lifecycle: completion handlers retire after reopen"
                (wait-until (lambda () (zero? (windows-completion-count))) 5))
        (check! "lifecycle: options return to baseline after pair closes"
-               (wait-until (lambda () (<= (windows-options-count) options-baseline)) 10))))
+               (wait-until (lambda () (<= (windows-options-count) options-baseline)) 10))
+       (check! "lifecycle: apartment activities return to baseline after pair closes"
+               (wait-until (lambda () (<= (windows-apartment-activity-count) activity-baseline)) 10))))
    (lambda () (delete-directory/files lifecycle-dir))))
 
 ;; ---- Windows profile appearance: observe the actual page media query ----

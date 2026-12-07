@@ -78,7 +78,8 @@
          win:webview-hwnd
          win:live-event-handler-count
          win:live-completion-handler-count
-         win:live-options-count)
+         win:live-options-count
+         win:apartment-activity-count)
 
 (define-runtime-path here ".")
 (define loader-path (build-path here ".." "native" (webview2-loader-subdir) "WebView2Loader"))
@@ -326,11 +327,15 @@
 (define (make-shared-handler kind iid invoke vtable)
   (define obj (malloc (ctype-sizeof _pointer) _pointer 'raw))
   (define key (shared-handler-key obj))
+  ;; Hold through the final COM Release, including a callback that arrives
+  ;; after its originating window has timed out or closed.
+  (define activity (com-apartment-hold! webview-apartment kind))
   (define ref
     (make-com-ref shared-retirements
                   (lambda ()
                     (hash-remove! shared-handlers key)
-                    (free obj))))
+                    (free obj)
+                    (com-apartment-release! webview-apartment activity))))
   (ptr-set! obj _pointer 0 vtable)
   (hash-set! shared-handlers key (shared-handler-state kind iid invoke ref))
   obj)
@@ -569,6 +574,8 @@
 (define CoInitialize (get-ffi-obj "CoInitialize" ole32 (_fun _pointer -> _int32) (lambda () #f)))
 (define GetCurrentThreadId (get-ffi-obj "GetCurrentThreadId" kernel32 (_fun -> _uint32)))
 (define webview-apartment (make-com-apartment))
+(define (win:apartment-activity-count)
+  (com-apartment-activity-count webview-apartment))
 (define (ensure-webview-apartment!)
   (unless CoInitialize
     (error 'open-webview "CoInitialize unavailable"))
@@ -621,6 +628,32 @@
 (define CW_USEDEFAULT -2147483648)
 (define SW_SHOW 5)
 (define PM_REMOVE 1)
+
+;; After a failed open there may be no live window pump. Keep one
+;; backend-owned late-completion pump while a native creation handler is
+;; still retained. This is not a shutdown trigger: a runtime that never
+;; releases its handler keeps the apartment conservatively owned.
+(define late-completion-pump #f)
+(define (ensure-late-completion-pump!)
+  (call-as-atomic
+   (lambda ()
+     (when (and (positive? (win:live-completion-handler-count))
+                (or (not late-completion-pump) (thread-dead? late-completion-pump)))
+       (set! late-completion-pump
+             (thread
+              (lambda ()
+                (define msg (malloc (ctype-sizeof _MSG) 'atomic))
+                (let loop ()
+                  (when (positive? (win:live-completion-handler-count))
+                    (unless (equal? (GetCurrentThreadId) (com-apartment-owner webview-apartment))
+                      (error 'webview2 "late completion pump left its native STA"))
+                    (when (PeekMessageW msg #f 0 0 PM_REMOVE)
+                      (TranslateMessage msg)
+                      (DispatchMessageW msg))
+                    (sleep 0.02)
+                    (loop))))))))))
+
+
 ;; RegisterClassExW/CreateWindowExW read this as UTF-16; a byte string would
 ;; register the ASCII bytes as UTF-16 code units (a mojibake name that
 ;; FindWindow and every inspection tool cannot match).
@@ -646,6 +679,7 @@
                   [appearance #:mutable]
                   isolated-profile?
                   theme-dirty?-box
+                  [activity #:mutable]
                   [menu-state #:mutable])
   #:transparent)
 
@@ -1024,6 +1058,7 @@
                  appearance
                  (not configured-data-dir)
                  (box #f)
+                 #f
                  #f))
   (define instance (GetModuleHandleW #f))
 
@@ -1265,6 +1300,7 @@
           (sleep 0.02)
           (loop deadline)))))
 
+  (set-win:webview-activity! wv (com-apartment-hold! webview-apartment 'window))
   (do-init)
   (define init-error (unbox (win:webview-error-box wv)))
   (when (or init-error
@@ -1277,11 +1313,20 @@
     (define hwnd (unbox (win:webview-hwnd-box wv)))
     (when hwnd
       (hash-remove! wndprocs (cast hwnd _pointer _uintptr)))
-    (with-handlers ([exn:fail? (lambda (e) (log "startup teardown: ~a" (exn-message e)))])
-      (teardown-controller! wv))
-    (when hwnd
-      (DestroyWindow-maybe hwnd)
+    (define teardown-ok?
+      (with-handlers ([exn:fail? (lambda (e)
+                                   (log "startup teardown: ~a" (exn-message e))
+                                   #f)])
+        (teardown-controller! wv)
+        #t))
+    (define destroyed? (or (not hwnd) (and DestroyWindow (DestroyWindow hwnd))))
+    (when destroyed?
       (set-box! (win:webview-hwnd-box wv) #f))
+    (when (and teardown-ok? destroyed?)
+      (release-window-activity! wv))
+    ;; Failure latency is independent of when the runtime eventually
+    ;; releases its asynchronous creation references.
+    (ensure-late-completion-pump!)
     (cond
       [init-error (raise init-error)]
       [(unbox (win:webview-close-requested?-box wv))
@@ -1318,18 +1363,30 @@
   (set-win:webview-thread! wv (thread pump-loop))
   wv)
 
+(define (release-window-activity! wv)
+  (define activity (win:webview-activity wv))
+  (when activity
+    (com-apartment-release! webview-apartment activity)
+    (set-win:webview-activity! wv #f)))
+
 ;; Application callbacks must not prevent native teardown. Keep the HWND
 ;; available during on-close so the public wrapper can save window geometry.
 (define (finish-close! wv)
-  (dynamic-wind void
-                (lambda () ((win:webview-on-close wv)))
-                (lambda ()
-                  (dynamic-wind void
-                                (lambda () (teardown-controller! wv))
-                                (lambda ()
-                                  (define hwnd (unbox (win:webview-hwnd-box wv)))
-                                  (when hwnd
-                                    (DestroyWindow-maybe hwnd)))))))
+  (dynamic-wind
+   void
+   (lambda () ((win:webview-on-close wv)))
+   (lambda ()
+     (define destroyed? #f)
+     (dynamic-wind
+      void
+      (lambda () (teardown-controller! wv))
+      (lambda ()
+        (define hwnd (unbox (win:webview-hwnd-box wv)))
+        (set! destroyed? (or (not hwnd) (and DestroyWindow (DestroyWindow hwnd))))))
+     ;; Retain the token if native teardown was not confirmed.
+     (when destroyed?
+       (release-window-activity! wv))
+     (ensure-late-completion-pump!))))
 
 (define (close wv)
   (unless (unbox (win:webview-closed?-box wv))
