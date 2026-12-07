@@ -915,6 +915,13 @@
            (define dark? (webview-set-appearance! b 'dark))
            (set! explicit-themes-supported? (and light? dark?))
            (log (format "theme: explicit caption requests light=~s dark=~s" light? dark?))
+           ;; Both hosted Windows architectures have demonstrated this
+           ;; capability. An unexpected rejection there is a regression,
+           ;; not permission to silently skip the central theme assertions.
+           (when (equal? (getenv "GITHUB_ACTIONS") "true")
+             (check! "theme: hosted Windows supports explicit schemes" explicit-themes-supported?))
+           (unless explicit-themes-supported?
+             (log "theme: explicit schemes unavailable; startup/shared-profile cases skipped"))
            (when light?
              (check! "theme: light observed by first page" (observes-theme? a 'light)))
            (when dark?
@@ -927,7 +934,11 @@
              (check! "theme: second window remains dark" (observes-theme? b 'dark)))
            (check! "theme: restore system accepted" (webview-set-appearance! a 'system))
            (check! "theme: system restores original media query"
-                   (wait-until (lambda () (equal? (webview-title a) system-a)) 10))))))
+                   (wait-until (lambda () (equal? (webview-title a) system-a)) 10))
+           (webview-close a)
+           (when dark?
+             (check! "theme: closing first window preserves second scheme"
+                     (and (not (webview-closed? b)) (observes-theme? b 'dark))))))))
      ;; This document records its FIRST script-visible scheme and never
      ;; updates its title. A later correction cannot hide a startup error.
      (call-with-output-file

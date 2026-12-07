@@ -1,6 +1,6 @@
 # Windows page appearance: implementation and acceptance contract
 
-Tracking: #176. The isolated-profile runtime implementation is a candidate pending native browser acceptance. Shared profiles and unsupported runtimes retain titlebar-only behavior.
+Tracking: #176. The isolated-profile runtime implementation passed live page media-query acceptance on Windows x64 and ARM64; the integrated candidate still needs final release qualification. Shared profiles and unsupported runtimes retain titlebar-only behavior.
 
 ## API and ownership
 
@@ -57,5 +57,24 @@ through a title or bridge message and updates it on the change event.
 6. Check the existing lifecycle gates and temporary COM interface
    release paths. Keep the prior Windows E2E candidate as a fallback.
 
-A native caption and page theme are separate surfaces. This issue remains
-open until actual browser observation and native packaging checks pass.
+## Recorded evidence and remaining gates
+
+- Windows x64: CI run [47662718641, job 146123675570](https://github.com/turlamai/glaze/actions/runs/47662718641/job/146123675570).
+- Windows ARM64: Desktop Architectures run [47662718639, job 146123675365](https://github.com/turlamai/glaze/actions/runs/47662718639/job/146123675365).
+- Both ran with explicit light and dark requests accepted. Both observed
+  opposite page schemes in independent windows, live media-query change,
+  and restoration of the original system scheme.
+- The format-only follow-up has x64 E2E success in [47727011721, job 146327509985](https://github.com/turlamai/glaze/actions/runs/47727011721/job/146327509985).
+- Hosted Windows CI now treats rejection of explicit schemes as a
+  failure, rather than silently skipping their assertions. Local runs
+  log unavailable capability and skip dependent cases.
+- First-document startup appearance, surviving window after close,
+  and configured-data-directory non-mutation tests are added but not
+  yet validated. The shared-profile test uses a fresh temporary profile
+  and one live window; it does not claim concurrent shared-profile
+  multi-window acceptance.
+- High-contrast changes, old runtime fallback, packaged visual caption
+  acceptance and startup flash still require separate evidence.
+
+A native caption and page theme are separate surfaces. Keep #176 open
+until its remaining acceptance gates are met.
