@@ -25,7 +25,9 @@
     (error 'com-apartment-ensure! "invalid native thread ID: ~e" current))
   (define owner (com-apartment-owner apartment))
   (unless (memq (com-apartment-phase apartment) '(idle active))
-    (error 'com-apartment-ensure! "COM apartment is not available: ~a" (com-apartment-phase apartment)))
+    (error 'com-apartment-ensure!
+           "COM apartment is not available: ~a"
+           (com-apartment-phase apartment)))
   (cond
     [owner
      (unless (= owner current)
@@ -81,15 +83,14 @@
        [else
         (set-com-apartment-phase! apartment 'shutting-down)
         (define completed? #f)
-        (dynamic-wind
-         void
-         (lambda ()
-           (call-with-continuation-barrier uninitialize!)
-           (set! completed? #t))
-         (lambda ()
-           (if completed?
-               (begin
-                 (set-com-apartment-owner! apartment #f)
-                 (set-com-apartment-phase! apartment 'idle))
-               (set-com-apartment-phase! apartment 'poisoned))))
+        (dynamic-wind void
+                      (lambda ()
+                        (call-with-continuation-barrier uninitialize!)
+                        (set! completed? #t))
+                      (lambda ()
+                        (if completed?
+                            (begin
+                              (set-com-apartment-owner! apartment #f)
+                              (set-com-apartment-phase! apartment 'idle))
+                            (set-com-apartment-phase! apartment 'poisoned))))
         'released])]))

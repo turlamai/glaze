@@ -90,8 +90,7 @@
 (test-case "shutdown requires owning thread and rejects reentrant native dispatch"
   (define apartment (make-com-apartment))
   (com-apartment-ensure! apartment (lambda () 42) (lambda () 0))
-  (check-exn exn:fail?
-             (lambda () (com-apartment-try-shutdown! apartment (lambda () 43) #t void)))
+  (check-exn exn:fail? (lambda () (com-apartment-try-shutdown! apartment (lambda () 43) #t void)))
   (check-equal? (com-apartment-owner apartment) 42)
   (check-eq?
    (com-apartment-try-shutdown!
@@ -100,8 +99,7 @@
     #t
     (lambda ()
       (check-exn exn:fail? (lambda () (com-apartment-hold! apartment 'window)))
-      (check-exn exn:fail?
-                 (lambda () (com-apartment-ensure! apartment (lambda () 42) (lambda () 0))))
+      (check-exn exn:fail? (lambda () (com-apartment-ensure! apartment (lambda () 42) (lambda () 0))))
       (check-eq? (com-apartment-try-shutdown! apartment (lambda () 42) #t void) 'unavailable)))
    'released))
 
@@ -115,5 +113,4 @@
                                             #t
                                             (lambda () (error 'test "shutdown failed")))))
   (check-eq? (com-apartment-try-shutdown! apartment (lambda () 42) #t void) 'unavailable)
-  (check-exn exn:fail?
-             (lambda () (com-apartment-ensure! apartment (lambda () 42) (lambda () 0)))))
+  (check-exn exn:fail? (lambda () (com-apartment-ensure! apartment (lambda () 42) (lambda () 0)))))
