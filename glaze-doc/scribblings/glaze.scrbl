@@ -1349,10 +1349,14 @@ must remain HTTPS.
 }
 
 @defproc[(select-update [config updater-config?]
-                        [manifest update-manifest?])
+                        [manifest update-manifest?]
+                        [#:installer installer (or/c #f symbol?) #f])
          (or/c #f update-candidate?)]{
 Checks application identity, channel, exact SemVer precedence, minimum version,
-rollout bucket, platform, and architecture.
+rollout bucket, platform, and architecture. When @racket[installer] is not
+@racket[#f], the signed artifact's installer symbol must also match exactly;
+no matching artifact returns @racket[#f]. The default preserves first-match
+selection by platform and architecture.
 }
 
 @defproc[(download-update [config updater-config?]
