@@ -141,6 +141,8 @@
 (define closed? (box #f))
 (define close-count 0)
 (define close-atomic? #f)
+(define close-native-destroyed? #f)
+(define close-state-saved? #f)
 (define state-path (make-temporary-file "glaze-window-state-e2e-~a.json"))
 (define wv
   (open-window (format "http://127.0.0.1:~a/" port)
@@ -151,6 +153,11 @@
                #:on-close (lambda ()
                             (set! close-count (add1 close-count))
                             (set! close-atomic? (in-atomic-mode?))
+                            (when (eq? (system-type 'os) 'windows)
+                              (define native-hwnd
+                                (dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd))
+                              (set! close-native-destroyed? (not (native-hwnd (webview-handle wv))))
+                              (set! close-state-saved? (window-state? (read-window-state state-path))))
                             (set-box! closed? #t))))
 (check! "open: open-window returns webview" (webview? wv))
 (unless (webview? wv)
@@ -494,7 +501,9 @@
    (check! "close: Windows WM_CLOSE reaches deferred teardown"
            (wait-until (lambda () (and (unbox closed?) (webview-closed? wv)))))
    (check! "close: Windows on-close runs outside atomic mode" (not close-atomic?))
-   (check! "close: Windows repeated WM_CLOSE fires callback once" (= close-count 1))]
+   (check! "close: Windows repeated WM_CLOSE fires callback once" (= close-count 1))
+   (check! "close: Windows notification follows native HWND destruction" close-native-destroyed?)
+   (check! "close: Windows geometry saved before application notification" close-state-saved?)]
   [else (webview-close wv)])
 (sleep 0.5)
 (check! "close: on-close fired" (unbox closed?))

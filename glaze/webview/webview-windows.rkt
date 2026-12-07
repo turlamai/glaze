@@ -712,6 +712,7 @@
                   close-requested?-box
                   [thread #:mutable]
                   [deliver-queue #:mutable]
+                  before-close
                   on-close
                   [appearance #:mutable]
                   isolated-profile?
@@ -1070,6 +1071,7 @@
                       #:devtools? [devtools? #f]
                       #:appearance [appearance 'system]
                       #:native-transport [native-transport #f]
+                      #:before-close [before-close void]
                       #:on-close [on-close (lambda () (void))])
   (unless (supported?)
     (error 'open-webview "WebView2 backend unavailable"))
@@ -1094,6 +1096,7 @@
                  (box #f)
                  #f
                  (make-async-channel #f)
+                 before-close
                  on-close
                  appearance
                  (not configured-data-dir)
@@ -1424,27 +1427,30 @@
     (com-apartment-release! webview-apartment activity)
     (set-win:webview-activity! wv #f)))
 
-;; Application callbacks must not prevent native teardown. Keep the HWND
-;; available during on-close so the public wrapper can save window geometry.
+;; The private pre-close callback saves geometry while the HWND is valid.
+;; The public notification follows native cleanup, so last-window quit
+;; cannot shut down the application's custodian during this close.
 (define (finish-close! wv)
+  (define destroyed? #f)
   (dynamic-wind
    void
-   (lambda () ((win:webview-on-close wv)))
    (lambda ()
-     (define destroyed? #f)
-     (dynamic-wind void
-                   (lambda ()
-                     (dynamic-wind void
-                                   (lambda () (teardown-controller! wv))
-                                   (lambda ()
-                                     (define hwnd (unbox (win:webview-hwnd-box wv)))
-                                     (set! destroyed?
-                                           (or (not hwnd) (and DestroyWindow (DestroyWindow hwnd))))))
-                     ;; Reached only when native teardown returned normally.
-                     (when destroyed?
-                       (release-window-activity! wv)))
-                   ;; Even a teardown exception must not strand late completions.
-                   ensure-late-completion-pump!))))
+     (dynamic-wind
+      void
+      (lambda () ((win:webview-before-close wv)))
+      (lambda ()
+        (dynamic-wind void
+                      (lambda () (teardown-controller! wv))
+                      (lambda ()
+                        (define hwnd (unbox (win:webview-hwnd-box wv)))
+                        (set! destroyed?
+                              (or (not hwnd) (and DestroyWindow (DestroyWindow hwnd))))))
+        (when destroyed?
+          (release-window-activity! wv)))))
+   (lambda ()
+     ;; Preserve notification on an exceptional close as well, without
+     ;; claiming the native ownership lease was retired on failure.
+     (dynamic-wind void ensure-late-completion-pump! (win:webview-on-close wv)))))
 
 (define (close wv)
   (unless (unbox (win:webview-closed?-box wv))
