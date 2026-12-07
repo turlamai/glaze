@@ -1440,18 +1440,17 @@
   (dynamic-wind
    void
    (lambda ()
-     (dynamic-wind
-      void
-      (lambda () ((win:webview-before-close wv)))
-      (lambda ()
-        (dynamic-wind void
-                      (lambda () (teardown-controller! wv))
-                      (lambda ()
-                        (define hwnd (unbox (win:webview-hwnd-box wv)))
-                        (set! destroyed?
-                              (or (not hwnd) (and DestroyWindow (DestroyWindow hwnd))))))
-        (when destroyed?
-          (release-window-activity! wv)))))
+     (dynamic-wind void
+                   (lambda () ((win:webview-before-close wv)))
+                   (lambda ()
+                     (dynamic-wind void
+                                   (lambda () (teardown-controller! wv))
+                                   (lambda ()
+                                     (define hwnd (unbox (win:webview-hwnd-box wv)))
+                                     (set! destroyed?
+                                           (or (not hwnd) (and DestroyWindow (DestroyWindow hwnd))))))
+                     (when destroyed?
+                       (release-window-activity! wv)))))
    (lambda ()
      (dynamic-wind
       void

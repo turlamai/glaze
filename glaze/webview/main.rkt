@@ -235,8 +235,14 @@
     (with-handlers ([exn:fail? (lambda (e)
                                  (remember-webview-error! e)
                                  #f)])
-      (define actual-width (if normalized-state (window-state-width normalized-state) width))
-      (define actual-height (if normalized-state (window-state-height normalized-state) height))
+      (define actual-width
+        (if normalized-state
+            (window-state-width normalized-state)
+            width))
+      (define actual-height
+        (if normalized-state
+            (window-state-height normalized-state)
+            height))
       (define native-open (ref 'open-webview))
       (if windows?
           ;; The Windows backend has a private geometry hook and a
