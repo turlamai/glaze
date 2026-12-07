@@ -87,7 +87,14 @@ The manifest carries `rollout` from 0 through 100 and a `minimum_version`.
 - the manifest version is newer than the installed version;
 - the installed version is at or above `minimum_version`;
 - the client's `rollout-bucket` is below `rollout`;
-- an artifact matches the client platform and architecture.
+- an artifact matches the client platform and architecture;
+- if the caller supplies `#:installer`, its authenticated installer symbol also matches.
+
+For example, an MSI-installed application should call
+`(select-update config manifest #:installer 'msi)`. A missing match returns
+`#f`, never an alternative package format. Omitting the keyword retains the
+historical first matching platform/architecture behavior. Persist or otherwise
+determine the installed format in the application; Glaze does not infer it.
 
 A `rollout` of 0 pauses the release; 100 offers it to everyone. Keep the
 bucket stable per installation (hash the installation id) so a user does not
