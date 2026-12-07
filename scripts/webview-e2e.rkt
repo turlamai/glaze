@@ -887,6 +887,46 @@
                (wait-until (lambda () (<= (windows-apartment-activity-count) activity-baseline)) 10))))
    (lambda () (delete-directory/files lifecycle-dir))))
 
+;; ---- Windows concurrent close: native completion precedes app teardown ----
+(when (eq? (system-type 'os) 'windows)
+  (define raw-open (dynamic-require 'glaze/webview/webview-windows 'open-webview))
+  (define raw-close (dynamic-require 'glaze/webview/webview-windows 'close))
+  (define raw-hwnd (dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd))
+  (define entered (make-semaphore 0))
+  (define proceed (make-semaphore 0))
+  (define second-entered (make-semaphore 0))
+  (define second-done (make-semaphore 0))
+  (define close-calls 0)
+  (define hwnd-at-notification 'not-called)
+  (define w
+    (raw-open "about:blank"
+              #:title "Concurrent close"
+              #:before-close (lambda ()
+                               ;; The same owner may reenter without waiting.
+                               (raw-close w)
+                               (semaphore-post entered)
+                               (sync/timeout 10 proceed))
+              #:on-close (lambda ()
+                           (set! close-calls (add1 close-calls))
+                           (set! hwnd-at-notification (raw-hwnd w))
+                           (raw-close w))))
+  (define first (thread (lambda () (raw-close w))))
+  (check! "concurrent close: first owner entered pre-close" (sync/timeout 5 entered))
+  (define second
+    (thread (lambda ()
+              (semaphore-post second-entered)
+              (raw-close w)
+              (semaphore-post second-done))))
+  (check! "concurrent close: second caller entered" (sync/timeout 5 second-entered))
+  (check! "concurrent close: second caller waits for native cleanup" (not (sync/timeout 0.1 second-done)))
+  (semaphore-post proceed)
+  (check! "concurrent close: second caller returns" (sync/timeout 10 second-done))
+  (check! "concurrent close: original owner returns" (sync/timeout 10 (thread-dead-evt first)))
+  (check! "concurrent close: waiting caller terminates" (sync/timeout 5 (thread-dead-evt second)))
+  (check! "concurrent close: native handle destroyed" (not (raw-hwnd w)))
+  (check! "concurrent close: notification after destruction and exactly once"
+          (and (= close-calls 1) (not hwnd-at-notification))))
+
 ;; ---- Windows asynchronous startup failure with no surviving window ----
 ;; Bypass the public open retry so the first real native failure is observed.
 ;; No sleeps inside a COM callback, and no synthetic interface pointers.

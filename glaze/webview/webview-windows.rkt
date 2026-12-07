@@ -710,6 +710,8 @@
                   error-box
                   closed?-box
                   close-requested?-box
+                  [close-owner #:mutable]
+                  native-close-done
                   [thread #:mutable]
                   [deliver-queue #:mutable]
                   before-close
@@ -1095,6 +1097,8 @@
                  (box #f)
                  (box #f)
                  #f
+                 (make-semaphore 0)
+                 #f
                  (make-async-channel #f)
                  before-close
                  on-close
@@ -1428,8 +1432,8 @@
     (set-win:webview-activity! wv #f)))
 
 ;; The private pre-close callback saves geometry while the HWND is valid.
-;; The public notification follows native cleanup, so last-window quit
-;; cannot shut down the application's custodian during this close.
+;; Publish native completion before the public callback, which may
+;; synchronously request application shutdown or re-enter close.
 (define (finish-close! wv)
   (define destroyed? #f)
   (dynamic-wind
@@ -1448,22 +1452,48 @@
         (when destroyed?
           (release-window-activity! wv)))))
    (lambda ()
-     ;; Preserve notification on an exceptional close as well, without
-     ;; claiming the native ownership lease was retired on failure.
-     (dynamic-wind void ensure-late-completion-pump! (win:webview-on-close wv)))))
+     (dynamic-wind
+      void
+      (lambda ()
+        (dynamic-wind void
+                      ensure-late-completion-pump!
+                      (lambda ()
+                        ;; Completion means the teardown attempt returned,
+                        ;; not that native ownership was necessarily retired.
+                        (call-as-atomic
+                         (lambda ()
+                           (set-win:webview-close-owner! wv #f)
+                           (semaphore-post (win:webview-native-close-done wv)))))))
+      (win:webview-on-close wv)))))
 
 (define (close wv)
-  (unless (unbox (win:webview-closed?-box wv))
-    (cond
-      ;; A native menu action can call the public close API while WndProc
-      ;; is still on the stack. The regular pump owns that close request.
-      [(in-atomic-mode?) (set-box! (win:webview-close-requested?-box wv) #t)]
-      [else
-       (set-box! (win:webview-closed?-box wv) #t)
-       (finish-close! wv)
-       (define pump (win:webview-thread wv))
-       (when (and pump (not (eq? (current-thread) pump)))
-         (sync/timeout 1 (thread-dead-evt pump)))])))
+  (define callback? (in-atomic-mode?))
+  (define action
+    (call-as-atomic
+     (lambda ()
+       (cond
+         [(unbox (win:webview-closed?-box wv))
+          (cond
+            [(or callback?
+                 (eq? (win:webview-close-owner wv) (current-thread))
+                 (not (win:webview-close-owner wv)))
+             'done]
+            [else 'wait])]
+         [callback?
+          (set-box! (win:webview-close-requested?-box wv) #t)
+          'deferred]
+         [else
+          (set-win:webview-close-owner! wv (current-thread))
+          (set-box! (win:webview-closed?-box wv) #t)
+          'close]))))
+  (case action
+    [(wait) (sync (semaphore-peek-evt (win:webview-native-close-done wv))) (void)]
+    [(close)
+     (finish-close! wv)
+     (define pump (win:webview-thread wv))
+     (when (and pump (not (eq? (current-thread) pump)))
+       (sync/timeout 1 (thread-dead-evt pump)))]
+    [else (void)]))
 
 ;; Post-open Navigate against the retained ICoreWebView2 (same STA thread).
 (define (navigate wv url)
