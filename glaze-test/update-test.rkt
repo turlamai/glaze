@@ -79,6 +79,21 @@
                      (* 1024 1024)))
    (define candidate (select-update config manifest))
    (check-true (update-candidate? candidate))
+   ;; A known installation format must not fall back to another format.
+   (define portable (struct-copy update-artifact artifact [installer 'zip]))
+   (define wrong-arch (struct-copy update-artifact artifact [architecture 'arm64]))
+   (define multi
+     (struct-copy update-manifest manifest [artifacts (list portable wrong-arch artifact)]))
+   (check-equal? (update-candidate-artifact (select-update config multi)) portable)
+   (check-equal? (update-candidate-artifact (select-update config multi #:installer 'msi)) artifact)
+   (check-equal? (update-candidate-artifact (select-update config multi #:installer 'zip)) portable)
+   (check-false (select-update config multi #:installer 'nsis))
+   (check-false (select-update config
+                               (struct-copy update-manifest manifest [artifacts (list wrong-arch)])
+                               #:installer 'msi))
+   (check-false (select-update config (struct-copy update-manifest multi [rollout 0])
+                               #:installer 'msi))
+   (check-exn exn:fail:contract? (lambda () (select-update config multi #:installer "msi")))
    (check-false (select-update (struct-copy updater-config config [current-version "1.2.0"])
                                manifest))
    (check-false (select-update (struct-copy updater-config config [rollout-bucket 75])
