@@ -899,22 +899,36 @@
     ;; immediately after startup failure. The native completion pump must
     ;; survive that teardown without retaining application workers.
     (define initiating-custodian (make-custodian))
+    (define result-channel (make-channel))
+    (define initiator #f)
     (define failure
       (dynamic-wind
        void
        (lambda ()
-         (parameterize ([current-custodian initiating-custodian])
-           (with-handlers ([exn:fail? exn-message])
-             (define unexpected
-               (parameterize ([inject-abort phase])
-                 (raw-open "about:blank"
-                           #:title "Injected startup abort"
-                           #:on-close (lambda () (set! close-calls (add1 close-calls))))))
-             (raw-close unexpected)
-             #f)))
+         (set! initiator
+               (parameterize ([current-custodian initiating-custodian])
+                 (thread
+                  (lambda ()
+                    (define result
+                      (with-handlers ([exn:fail? exn-message])
+                        (define unexpected
+                          (parameterize ([inject-abort phase])
+                            (raw-open "about:blank"
+                                      #:title "Injected startup abort"
+                                      #:on-close (lambda () (set! close-calls (add1 close-calls))))))
+                        (raw-close unexpected)
+                        #f))
+                    (channel-put result-channel (box result))
+                    ;; Model the transport worker's continued lifetime until
+                    ;; its owning application stops it.
+                    (sync never-evt)))))
+         (define result (sync/timeout 20 result-channel))
+         (and result (unbox result)))
        (lambda () (custodian-shutdown-all initiating-custodian))))
     (check! (format "startup abort (~a): initiating custodian shut down" phase)
             (custodian-shut-down? initiating-custodian))
+    (check! (format "startup abort (~a): initiating worker terminated" phase)
+            (and initiator (sync/timeout 5 (thread-dead-evt initiator))))
     (check! (format "startup abort (~a): injected failure observed" phase)
             (and (string? failure)
                  (string-contains? failure (format "test: abort after ~a request" phase))))
