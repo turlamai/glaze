@@ -1460,34 +1460,32 @@
                       (lambda ()
                         ;; Completion means the teardown attempt returned,
                         ;; not that native ownership was necessarily retired.
-                        (call-as-atomic
-                         (lambda ()
-                           (set-win:webview-close-owner! wv #f)
-                           (semaphore-post (win:webview-native-close-done wv)))))))
+                        (call-as-atomic (lambda ()
+                                          (set-win:webview-close-owner! wv #f)
+                                          (semaphore-post (win:webview-native-close-done wv)))))))
       (win:webview-on-close wv)))))
 
 (define (close wv)
   (define callback? (in-atomic-mode?))
   (define action
-    (call-as-atomic
-     (lambda ()
-       (cond
-         [(unbox (win:webview-closed?-box wv))
-          (cond
-            [(or callback?
-                 (eq? (win:webview-close-owner wv) (current-thread))
-                 (not (win:webview-close-owner wv)))
-             'done]
-            ;; Capture the owner while selecting the wait action. It can
-            ;; finish or die as soon as the atomic section ends.
-            [else (win:webview-close-owner wv)])]
-         [callback?
-          (set-box! (win:webview-close-requested?-box wv) #t)
-          'deferred]
-         [else
-          (set-win:webview-close-owner! wv (current-thread))
-          (set-box! (win:webview-closed?-box wv) #t)
-          'close]))))
+    (call-as-atomic (lambda ()
+                      (cond
+                        [(unbox (win:webview-closed?-box wv))
+                         (cond
+                           [(or callback?
+                                (eq? (win:webview-close-owner wv) (current-thread))
+                                (not (win:webview-close-owner wv)))
+                            'done]
+                           ;; Capture the owner while selecting the wait action. It can
+                           ;; finish or die as soon as the atomic section ends.
+                           [else (win:webview-close-owner wv)])]
+                        [callback?
+                         (set-box! (win:webview-close-requested?-box wv) #t)
+                         'deferred]
+                        [else
+                         (set-win:webview-close-owner! wv (current-thread))
+                         (set-box! (win:webview-closed?-box wv) #t)
+                         'close]))))
   (cond
     [(thread? action)
      (unless (eq? (wait-for-close-completion (win:webview-native-close-done wv) action) 'completed)

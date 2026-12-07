@@ -13,8 +13,7 @@
   (define results (make-channel))
   (define waiters
     (for/list ([i (in-range 3)])
-      (thread (lambda ()
-                (channel-put results (wait-for-close-completion done owner))))))
+      (thread (lambda () (channel-put results (wait-for-close-completion done owner))))))
   (check-false (sync/timeout 0 results))
   (semaphore-post release-owner)
   (for ([i (in-range 3)])
@@ -28,8 +27,7 @@
   (define done (make-semaphore 0))
   (define owner (thread (lambda () (sync never-evt))))
   (define results (make-channel))
-  (define waiter
-    (thread (lambda () (channel-put results (wait-for-close-completion done owner)))))
+  (define waiter (thread (lambda () (channel-put results (wait-for-close-completion done owner)))))
   (check-false (sync/timeout 0 results))
   (kill-thread owner)
   (check-eq? (sync/timeout 5 results) 'owner-terminated)

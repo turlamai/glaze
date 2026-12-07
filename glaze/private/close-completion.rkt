@@ -14,6 +14,4 @@
           (handle-evt (thread-dead-evt owner) (lambda (_) 'owner-terminated))))
   ;; Completion and thread death can both be ready. Prefer the sticky
   ;; completion signal regardless of which event sync selected.
-  (if (or (eq? result 'completed) (sync/timeout 0 completed))
-      'completed
-      'owner-terminated))
+  (if (or (eq? result 'completed) (sync/timeout 0 completed)) 'completed 'owner-terminated))
