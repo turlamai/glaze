@@ -874,14 +874,16 @@
 ;; Do not modify a caller-configured shared profile in the test.
 (when (and (eq? (system-type 'os) 'windows) (not (getenv "GLAZE_WEBVIEW2_DATA_DIR")))
   (define theme-dir (make-temporary-file "glaze-win-theme-~a" 'directory))
-  (define (with-theme-window proc)
+  (define explicit-themes-supported? #f)
+  (define (with-theme-window proc #:appearance [appearance 'system] #:page [page ""])
     (define transport (start-native-transport #:api '() #:public-dir theme-dir))
     (dynamic-wind
      void
      (lambda ()
        (define w
-         (open-webview (native-app-origin)
+         (open-webview (string-append (native-app-origin) page)
                        #:title "Windows appearance"
+                       #:appearance appearance
                        #:width 400
                        #:height 300
                        #:native-transport transport))
@@ -911,6 +913,7 @@
            (define system-a (webview-title a))
            (define light? (webview-set-appearance! a 'light))
            (define dark? (webview-set-appearance! b 'dark))
+           (set! explicit-themes-supported? (and light? dark?))
            (log (format "theme: explicit caption requests light=~s dark=~s" light? dark?))
            (when light?
              (check! "theme: light observed by first page" (observes-theme? a 'light)))
@@ -924,7 +927,59 @@
              (check! "theme: second window remains dark" (observes-theme? b 'dark)))
            (check! "theme: restore system accepted" (webview-set-appearance! a 'system))
            (check! "theme: system restores original media query"
-                   (wait-until (lambda () (equal? (webview-title a) system-a)) 10)))))))
+                   (wait-until (lambda () (equal? (webview-title a) system-a)) 10))))))
+     ;; This document records its FIRST script-visible scheme and never
+     ;; updates its title. A later correction cannot hide a startup error.
+     (call-with-output-file
+      (build-path theme-dir "startup.html")
+      (lambda (out)
+        (display (string-append "<!doctype html><title>pending</title>"
+                                "<script>document.title=matchMedia('(prefers-color-scheme: dark)').matches"
+                                "?'scheme-dark':'scheme-light';</script>")
+                 out)))
+     (when explicit-themes-supported?
+       (for ([mode (in-list '(light dark))])
+         (with-theme-window
+          (lambda (w)
+            (check! (format "theme: startup first document observes ~a" mode)
+                    (observes-theme? w mode)))
+          #:appearance mode
+          #:page "startup.html"))
+       ;; An explicitly configured data directory is treated as shared,
+       ;; even if only one window currently uses it. Isolate this test
+       ;; from the user's environment and never touch their real profile.
+       (define profile-dir (make-temporary-file "glaze-shared-profile-~a" 'directory))
+       (define test-env (environment-variables-copy (current-environment-variables)))
+       (environment-variables-set! test-env
+                                   #"GLAZE_WEBVIEW2_DATA_DIR"
+                                   (string->bytes/utf-8 (path->string profile-dir)))
+       (dynamic-wind
+        void
+        (lambda ()
+          (parameterize ([current-environment-variables test-env])
+            (with-theme-window
+             (lambda (w)
+               (define ready?
+                 (wait-until (lambda () (member (webview-title w) '("scheme-dark" "scheme-light")))))
+               (check! "theme: shared-profile page loaded" ready?)
+               (when ready?
+                 (define before (webview-title w))
+                 (define opposite (if (equal? before "scheme-dark") 'light 'dark))
+                 (check! "theme: shared-profile caption request accepted"
+                         (webview-set-appearance! w opposite))
+                 ;; Give the browser a chance to deliver a media-query
+                 ;; change. The isolated-profile path would change it.
+                 (define changed? (observes-theme? w opposite))
+                 (check! "theme: shared-profile page scheme not changed"
+                         (and (not changed?) (equal? (webview-title w) before)))
+                 (check! "theme: shared-profile system request accepted"
+                         (webview-set-appearance! w 'system)))))))
+        (lambda ()
+          ;; Evergreen can retain files briefly after controller Close.
+          ;; Cleanup failure is diagnostic, not proof of a theme failure.
+          (with-handlers ([exn:fail:filesystem?
+                           (lambda (e) (log (format "theme: profile cleanup deferred: ~a" (exn-message e))))])
+            (delete-directory/files profile-dir))))))
    (lambda () (delete-directory/files theme-dir))))
 
 ;; ---- native CSP enforcement (all desktop hosts) ----
