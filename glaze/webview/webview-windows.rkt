@@ -661,13 +661,12 @@
                      ;; Publish the stopped state atomically with the zero
                      ;; check so a new failure cannot miss the handoff.
                      (define pending?
-                       (call-as-atomic
-                        (lambda ()
-                          (cond
-                            [(positive? (win:live-completion-handler-count)) #t]
-                            [else
-                             (set! late-completion-pump #f)
-                             #f]))))
+                       (call-as-atomic (lambda ()
+                                         (cond
+                                           [(positive? (win:live-completion-handler-count)) #t]
+                                           [else
+                                            (set! late-completion-pump #f)
+                                            #f]))))
                      (when pending?
                        (unless (equal? (GetCurrentThreadId) (com-apartment-owner webview-apartment))
                          (error 'webview2 "late completion pump left its native STA"))
@@ -677,10 +676,9 @@
                        (sleep 0.02)
                        (loop))))
                  (lambda ()
-                   (call-as-atomic
-                    (lambda ()
-                      (when (eq? late-completion-pump (current-thread))
-                        (set! late-completion-pump #f)))))))))))))
+                   (call-as-atomic (lambda ()
+                                     (when (eq? late-completion-pump (current-thread))
+                                       (set! late-completion-pump #f)))))))))))))
 
 ;; Private fault-injection support. Only the test submodule exposes this
 ;; parameter; production callers retain the normal asynchronous startup.
@@ -688,7 +686,8 @@
 (define late-environment-callbacks 0)
 (define late-controller-callbacks 0)
 (module+ test-support
-  (provide abort-startup-after-request late-startup-callback-counts)
+  (provide abort-startup-after-request
+           late-startup-callback-counts)
   (define (late-startup-callback-counts)
     (list late-environment-callbacks late-controller-callbacks)))
 
@@ -1428,20 +1427,19 @@
    (lambda () ((win:webview-on-close wv)))
    (lambda ()
      (define destroyed? #f)
-     (dynamic-wind
-      void
-      (lambda ()
-        (dynamic-wind
-         void
-         (lambda () (teardown-controller! wv))
-         (lambda ()
-           (define hwnd (unbox (win:webview-hwnd-box wv)))
-           (set! destroyed? (or (not hwnd) (and DestroyWindow (DestroyWindow hwnd))))))
-        ;; Reached only when native teardown returned normally.
-        (when destroyed?
-          (release-window-activity! wv)))
-      ;; Even a teardown exception must not strand late completions.
-      ensure-late-completion-pump!))))
+     (dynamic-wind void
+                   (lambda ()
+                     (dynamic-wind void
+                                   (lambda () (teardown-controller! wv))
+                                   (lambda ()
+                                     (define hwnd (unbox (win:webview-hwnd-box wv)))
+                                     (set! destroyed?
+                                           (or (not hwnd) (and DestroyWindow (DestroyWindow hwnd))))))
+                     ;; Reached only when native teardown returned normally.
+                     (when destroyed?
+                       (release-window-activity! wv)))
+                   ;; Even a teardown exception must not strand late completions.
+                   ensure-late-completion-pump!))))
 
 (define (close wv)
   (unless (unbox (win:webview-closed?-box wv))
