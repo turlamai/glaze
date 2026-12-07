@@ -194,20 +194,18 @@
         (hash-set! (glaze-app-opening-windows app) token (cons (current-thread) done)))))
    (lambda () (call-with-continuation-barrier proc))
    (lambda ()
-     (call-with-semaphore
-      (glaze-app-state-sema app)
-      (lambda ()
-        (hash-remove! (glaze-app-opening-windows app) token)
-        (semaphore-post done))))))
+     (call-with-semaphore (glaze-app-state-sema app)
+                          (lambda ()
+                            (hash-remove! (glaze-app-opening-windows app) token)
+                            (semaphore-post done))))))
 
 (define (wait-for-window-openings! app report)
   (define pending
-    (call-with-semaphore
-     (glaze-app-state-sema app)
-     (lambda ()
-       (unless (memq (app-state app) '(stopping stopped))
-         (error 'wait-for-window-openings! "application is not stopping"))
-       (hash-values (glaze-app-opening-windows app)))))
+    (call-with-semaphore (glaze-app-state-sema app)
+                         (lambda ()
+                           (unless (memq (app-state app) '(stopping stopped))
+                             (error 'wait-for-window-openings! "application is not stopping"))
+                           (hash-values (glaze-app-opening-windows app)))))
   (for ([opening (in-list pending)])
     (define owner (car opening))
     (unless (eq? owner (current-thread))
@@ -646,22 +644,19 @@
     (define proceed (make-semaphore 0))
     (define result (make-channel))
     (define opener
-      (thread
-       (lambda ()
-         (call-with-window-opening
-          app
-          (lambda ()
-            (semaphore-post entered)
-            (sync proceed)
-            (register-window! app 'late-window))))))
+      (thread (lambda ()
+                (call-with-window-opening app
+                                          (lambda ()
+                                            (semaphore-post entered)
+                                            (sync proceed)
+                                            (register-window! app 'late-window))))))
     (check-not-false (sync/timeout 5 entered))
     (app-quit! app)
     (check-exn exn:fail? (lambda () (call-with-window-opening app void)))
     (define waiter
-      (thread
-       (lambda ()
-         (wait-for-window-openings! app (lambda (e context) (raise e)))
-         (channel-put result (app-windows app)))))
+      (thread (lambda ()
+                (wait-for-window-openings! app (lambda (e context) (raise e)))
+                (channel-put result (app-windows app)))))
     (check-false (sync/timeout 0.1 result))
     (semaphore-post proceed)
     (check-equal? (sync/timeout 5 result) '(late-window))
@@ -671,7 +666,8 @@
 
   (test-case "failed open retires its admission"
     (define app (make-app #:app-id "opening-failure" #:event-bus #f #:quit-on-last-window? #f))
-    (check-exn exn:fail? (lambda () (call-with-window-opening app (lambda () (error 'test "failure")))))
+    (check-exn exn:fail?
+               (lambda () (call-with-window-opening app (lambda () (error 'test "failure")))))
     (check-equal? (hash-count (glaze-app-opening-windows app)) 0)
     (app-quit! app)
     (wait-for-window-openings! app (lambda (e context) (raise e)))
