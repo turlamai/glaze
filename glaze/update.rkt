@@ -438,11 +438,13 @@
                                                  #:key-id key-id))
                 (lambda () (close-input-port input))))
 
-(define (select-update config manifest)
+(define (select-update config manifest #:installer [installer #f])
   (unless (updater-config? config)
     (raise-argument-error 'select-update "updater-config?" config))
   (unless (update-manifest? manifest)
     (raise-argument-error 'select-update "update-manifest?" manifest))
+  (unless (or (not installer) (symbol? installer))
+    (raise-argument-error 'select-update "(or/c #f symbol?)" installer))
   (cond
     [(not (string=? (updater-config-application-id config) (update-manifest-application-id manifest)))
      (error 'select-update "update manifest application identity mismatch")]
@@ -455,7 +457,8 @@
        (for/first ([item (in-list (update-manifest-artifacts manifest))]
                    #:when (and (eq? (update-artifact-platform item) (updater-config-platform config))
                                (eq? (update-artifact-architecture item)
-                                    (updater-config-architecture config))))
+                                    (updater-config-architecture config))
+                               (or (not installer) (eq? (update-artifact-installer item) installer))))
          item))
      (and artifact (update-candidate manifest artifact))]))
 
