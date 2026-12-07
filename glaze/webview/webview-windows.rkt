@@ -1419,14 +1419,18 @@
      (define destroyed? #f)
      (dynamic-wind
       void
-      (lambda () (teardown-controller! wv))
       (lambda ()
-        (define hwnd (unbox (win:webview-hwnd-box wv)))
-        (set! destroyed? (or (not hwnd) (and DestroyWindow (DestroyWindow hwnd))))))
-     ;; Retain the token if native teardown was not confirmed.
-     (when destroyed?
-       (release-window-activity! wv))
-     (ensure-late-completion-pump!))))
+        (dynamic-wind
+         void
+         (lambda () (teardown-controller! wv))
+         (lambda ()
+           (define hwnd (unbox (win:webview-hwnd-box wv)))
+           (set! destroyed? (or (not hwnd) (and DestroyWindow (DestroyWindow hwnd))))))
+        ;; Reached only when native teardown returned normally.
+        (when destroyed?
+          (release-window-activity! wv)))
+      ;; Even a teardown exception must not strand late completions.
+      ensure-late-completion-pump!))))
 
 (define (close wv)
   (unless (unbox (win:webview-closed?-box wv))
