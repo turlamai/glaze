@@ -878,6 +878,53 @@
                (wait-until (lambda () (<= (windows-apartment-activity-count) activity-baseline)) 10))))
    (lambda () (delete-directory/files lifecycle-dir))))
 
+;; ---- Windows asynchronous startup failure with no surviving window ----
+;; Bypass the public open retry so the first real native failure is observed.
+;; No sleeps inside a COM callback, and no synthetic interface pointers.
+(when (eq? (system-type 'os) 'windows)
+  (define raw-open (dynamic-require 'glaze/webview/webview-windows 'open-webview))
+  (define raw-close (dynamic-require 'glaze/webview/webview-windows 'close))
+  (define inject-abort
+    (dynamic-require '(submod glaze/webview/webview-windows test-support) 'abort-startup-after-request))
+  (define callback-counts
+    (dynamic-require '(submod glaze/webview/webview-windows test-support) 'late-startup-callback-counts))
+  (for ([phase (in-list '(environment controller))] [index (in-naturals)])
+    (define before (callback-counts))
+    (define activity-baseline (windows-apartment-activity-count))
+    (define options-baseline (windows-options-count))
+    (define events-baseline (windows-handler-count))
+    (define close-calls 0)
+    (define started (current-inexact-milliseconds))
+    (define failure
+      (with-handlers ([exn:fail? exn-message])
+        (define unexpected
+          (parameterize ([inject-abort phase])
+            (raw-open "about:blank"
+                      #:title "Injected startup abort"
+                      #:on-close (lambda () (set! close-calls (add1 close-calls))))))
+        (raw-close unexpected)
+        #f))
+    (check! (format "startup abort (~a): injected failure observed" phase)
+            (and (string? failure)
+                 (string-contains? failure (format "test: abort after ~a request" phase))))
+    (check! (format "startup abort (~a): returns within normal startup budget" phase)
+            (< (- (current-inexact-milliseconds) started) 18000))
+    (check! (format "startup abort (~a): real late callback observed" phase)
+            (wait-until (lambda () (> (list-ref (callback-counts) index) (list-ref before index))) 30))
+    (check! (format "startup abort (~a): native ownership retired" phase)
+            (wait-until (lambda ()
+                          (and (zero? (windows-completion-count))
+                               (<= (windows-options-count) options-baseline)
+                               (= (windows-handler-count) events-baseline)
+                               (<= (windows-apartment-activity-count) activity-baseline)))
+                        30))
+    (check! (format "startup abort (~a): no application close callback" phase)
+            (zero? close-calls)))
+  ;; A fresh open after both aborted initializations must still work.
+  (define recovery (open-webview "about:blank" #:title "Recovered startup"))
+  (check! "startup abort: fresh window opens" (and (webview? recovery) (not (webview-closed? recovery))))
+  (webview-close recovery))
+
 ;; ---- Windows profile appearance: observe the actual page media query ----
 ;; Do not modify a caller-configured shared profile in the test.
 (when (and (eq? (system-type 'os) 'windows) (not (getenv "GLAZE_WEBVIEW2_DATA_DIR")))

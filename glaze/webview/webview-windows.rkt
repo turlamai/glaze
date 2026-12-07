@@ -643,16 +643,43 @@
              (thread
               (lambda ()
                 (define msg (malloc (ctype-sizeof _MSG) 'atomic))
-                (let loop ()
-                  (when (positive? (win:live-completion-handler-count))
-                    (unless (equal? (GetCurrentThreadId) (com-apartment-owner webview-apartment))
-                      (error 'webview2 "late completion pump left its native STA"))
-                    (when (PeekMessageW msg #f 0 0 PM_REMOVE)
-                      (TranslateMessage msg)
-                      (DispatchMessageW msg))
-                    (sleep 0.02)
-                    (loop))))))))))
+                (dynamic-wind
+                 void
+                 (lambda ()
+                   (let loop ()
+                     ;; Publish the stopped state atomically with the zero
+                     ;; check so a new failure cannot miss the handoff.
+                     (define pending?
+                       (call-as-atomic
+                        (lambda ()
+                          (cond
+                            [(positive? (win:live-completion-handler-count)) #t]
+                            [else
+                             (set! late-completion-pump #f)
+                             #f]))))
+                     (when pending?
+                       (unless (equal? (GetCurrentThreadId) (com-apartment-owner webview-apartment))
+                         (error 'webview2 "late completion pump left its native STA"))
+                       (when (PeekMessageW msg #f 0 0 PM_REMOVE)
+                         (TranslateMessage msg)
+                         (DispatchMessageW msg))
+                       (sleep 0.02)
+                       (loop))))
+                 (lambda ()
+                   (call-as-atomic
+                    (lambda ()
+                      (when (eq? late-completion-pump (current-thread))
+                        (set! late-completion-pump #f)))))))))))))
 
+;; Private fault-injection support. Only the test submodule exposes this
+;; parameter; production callers retain the normal asynchronous startup.
+(define abort-startup-after-request (make-parameter #f))
+(define late-environment-callbacks 0)
+(define late-controller-callbacks 0)
+(module+ test-support
+  (provide abort-startup-after-request late-startup-callback-counts)
+  (define (late-startup-callback-counts)
+    (list late-environment-callbacks late-controller-callbacks)))
 
 ;; RegisterClassExW/CreateWindowExW read this as UTF-16; a byte string would
 ;; register the ASCII bytes as UTF-16 code units (a mojibake name that
@@ -1042,6 +1069,9 @@
   (ensure-webview-apartment!)
 
   (define configured-data-dir (getenv "GLAZE_WEBVIEW2_DATA_DIR"))
+  ;; Capture on the initiating Racket thread. Native callbacks may be
+  ;; dispatched by another window's Racket pump on the same OS thread.
+  (define injected-abort (abort-startup-after-request))
   (define wv
     (win:webview (box #f)
                  #f
@@ -1087,6 +1117,7 @@
             (when (and (= errcode S_OK) controller)
               (define close-ctrl (cast (vtfn controller 24) _fpointer (_fun _pointer -> _int32)))
               (close-ctrl controller))
+            (set! late-controller-callbacks (add1 late-controller-callbacks))
             (log "late controller callback ignored during teardown")]
            [(or (not (= errcode S_OK)) (not controller))
             (begin
@@ -1183,6 +1214,7 @@
        (cond
          [(unbox (win:webview-closed?-box wv))
           ;; Never create a controller using the destroyed parent HWND.
+          (set! late-environment-callbacks (add1 late-environment-callbacks))
           (log "late environment callback ignored during teardown")]
          [(or (not (= errcode S_OK)) (not env))
           (log "environment callback error 0x~x" (bitwise-and errcode #xffffffff))
@@ -1200,11 +1232,16 @@
             (call-with-owned-handler (make-ctrl-handler)
                                      (lambda (handler)
                                        (create-ctrl env (unbox (win:webview-hwnd-box wv)) handler))))
-          (unless (= hr S_OK)
-            (set-box! (win:webview-error-box wv)
-                      (exn:fail (format "open-webview: CreateController request failed: 0x~x"
-                                        (bitwise-and hr #xffffffff))
-                                (current-continuation-marks))))]))))
+          (cond
+            [(not (= hr S_OK))
+             (set-box! (win:webview-error-box wv)
+                       (exn:fail (format "open-webview: CreateController request failed: 0x~x"
+                                         (bitwise-and hr #xffffffff))
+                                 (current-continuation-marks)))]
+            [(eq? injected-abort 'controller)
+             (set-box! (win:webview-error-box wv)
+                       (exn:fail "test: abort after controller request"
+                                 (current-continuation-marks)))])]))))
 
   ;; Init runs on the calling thread so COM callbacks fire during our own
   ;; PeekMessage pump.
@@ -1284,6 +1321,9 @@
         (error 'open-webview
                "CreateCoreWebView2Environment failed: 0x~x"
                (bitwise-and hr #xffffffff)))
+
+      (when (eq? injected-abort 'environment)
+        (error 'open-webview "test: abort after environment request"))
 
       ;; Pump until the controller callback signals ready (or timeout).
       ;; One scratch MSG per pump, not one allocation per polling iteration.
