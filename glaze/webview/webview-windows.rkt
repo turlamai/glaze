@@ -43,6 +43,7 @@
 
 (require ffi/unsafe
          ffi/unsafe/atomic
+         ffi/unsafe/custodian
          racket/async-channel
          racket/list
          racket/path
@@ -633,14 +634,24 @@
 ;; backend-owned late-completion pump while a native creation handler is
 ;; still retained. This is not a shutdown trigger: a runtime that never
 ;; releases its handler keeps the apartment conservatively owned.
+;; This custodian is intentionally rooted at the Racket place rather than
+;; the application or transport worker that initiated a failed open.
+;; It owns only the late-completion pump, not application windows or
+;; bridge workers. The pump retires itself when creation handlers reach
+;; zero. A never-completing native request retains conservative ownership
+;; until the place ends.
+(define late-completion-custodian (make-custodian-at-root))
 (define late-completion-pump #f)
+(define (start-late-completion-thread proc)
+  (parameterize ([current-custodian late-completion-custodian])
+    (thread proc)))
 (define (ensure-late-completion-pump!)
   (call-as-atomic
    (lambda ()
      (when (and (positive? (win:live-completion-handler-count))
                 (or (not late-completion-pump) (thread-dead? late-completion-pump)))
        (set! late-completion-pump
-             (thread
+             (start-late-completion-thread
               (lambda ()
                 (define msg (malloc (ctype-sizeof _MSG) 'atomic))
                 (dynamic-wind

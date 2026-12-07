@@ -895,15 +895,26 @@
     (define events-baseline (windows-handler-count))
     (define close-calls 0)
     (define started (current-inexact-milliseconds))
+    ;; The initiating transport/application may destroy its custodian
+    ;; immediately after startup failure. The native completion pump must
+    ;; survive that teardown without retaining application workers.
+    (define initiating-custodian (make-custodian))
     (define failure
-      (with-handlers ([exn:fail? exn-message])
-        (define unexpected
-          (parameterize ([inject-abort phase])
-            (raw-open "about:blank"
-                      #:title "Injected startup abort"
-                      #:on-close (lambda () (set! close-calls (add1 close-calls))))))
-        (raw-close unexpected)
-        #f))
+      (dynamic-wind
+       void
+       (lambda ()
+         (parameterize ([current-custodian initiating-custodian])
+           (with-handlers ([exn:fail? exn-message])
+             (define unexpected
+               (parameterize ([inject-abort phase])
+                 (raw-open "about:blank"
+                           #:title "Injected startup abort"
+                           #:on-close (lambda () (set! close-calls (add1 close-calls))))))
+             (raw-close unexpected)
+             #f)))
+       (lambda () (custodian-shutdown-all initiating-custodian))))
+    (check! (format "startup abort (~a): initiating custodian shut down" phase)
+            (custodian-shut-down? initiating-custodian))
     (check! (format "startup abort (~a): injected failure observed" phase)
             (and (string? failure)
                  (string-contains? failure (format "test: abort after ~a request" phase))))
