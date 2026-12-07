@@ -934,8 +934,13 @@
                  (string-contains? failure (format "test: abort after ~a request" phase))))
     (check! (format "startup abort (~a): returns within normal startup budget" phase)
             (< (- (current-inexact-milliseconds) started) 18000))
-    (check! (format "startup abort (~a): real late callback observed" phase)
+    ;; Environment completion can occur inline during submission or later
+    ;; through the message pump. Both must observe the published cancellation.
+    (check! (format "startup abort (~a): real cancelled callback observed" phase)
             (wait-until (lambda () (> (list-ref (callback-counts) index) (list-ref before index))) 30))
+    (when (eq? phase 'environment)
+      (check! "startup abort (environment): no controller completion after cancellation"
+              (= (second (callback-counts)) (second before))))
     (check! (format "startup abort (~a): native ownership retired" phase)
             (wait-until (lambda ()
                           (and (zero? (windows-completion-count))

@@ -1326,6 +1326,11 @@
            (call-with-owned-handler
             (make-env-handler)
             (lambda (handler)
+              ;; Test cancellation must be visible before the native call:
+              ;; WebView2 may invoke its completion inline. Submit the real
+              ;; request anyway to exercise the closed-window callback gate.
+              (when (eq? injected-abort 'environment)
+                (set-box! (win:webview-closed?-box wv) #t))
               (CreateCoreWebView2EnvironmentWithOptions #f data-folder options handler))))))
       (unless (= (bitwise-and hr #xffffffff) 0)
         (error 'open-webview
