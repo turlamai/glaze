@@ -455,10 +455,10 @@
     [else
      (define artifact
        (for/first ([item (in-list (update-manifest-artifacts manifest))]
-                   #:when (and (eq? (update-artifact-platform item) (updater-config-platform config))
-                               (eq? (update-artifact-architecture item)
-                                    (updater-config-architecture config))
-                               (or (not installer) (eq? (update-artifact-installer item) installer))))
+                   #:when
+                   (and (eq? (update-artifact-platform item) (updater-config-platform config))
+                        (eq? (update-artifact-architecture item) (updater-config-architecture config))
+                        (or (not installer) (eq? (update-artifact-installer item) installer))))
          item))
      (and artifact (update-candidate manifest artifact))]))
 
