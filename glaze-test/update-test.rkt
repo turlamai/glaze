@@ -91,8 +91,8 @@
    (check-false (select-update config
                                (struct-copy update-manifest manifest [artifacts (list wrong-arch)])
                                #:installer 'msi))
-   (check-false (select-update config (struct-copy update-manifest multi [rollout 0])
-                               #:installer 'msi))
+   (check-false
+    (select-update config (struct-copy update-manifest multi [rollout 0]) #:installer 'msi))
    (check-exn exn:fail:contract? (lambda () (select-update config multi #:installer "msi")))
    (check-false (select-update (struct-copy updater-config config [current-version "1.2.0"])
                                manifest))
