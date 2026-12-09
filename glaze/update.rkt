@@ -5,7 +5,12 @@
 ;; Platform-specific elevation and process replacement stay in adapters;
 ;; the security-sensitive selection, verification, and rollback live here.
 
-(require json
+(require (only-in waybill
+                  verify-artifact!
+                  download-artifact!
+                  exn:fail:waybill:transfer?
+                  exn:fail:waybill:transfer-reason)
+         json
          net/base64
          net/http-client
          net/url
@@ -462,25 +467,20 @@
          item))
      (and artifact (update-candidate manifest artifact))]))
 
-(define (verify-update-artifact! candidate path #:public-key [public-key #f])
-  (unless (update-candidate? candidate)
-    (raise-argument-error 'verify-update-artifact! "update-candidate?" candidate))
-  (define artifact (update-candidate-artifact candidate))
-  (unless (= (file-size path) (update-artifact-size artifact))
-    (raise-arguments-error 'verify-update-artifact!
-                           "download size does not match signed manifest"
-                           "expected"
-                           (update-artifact-size artifact)
-                           "actual"
-                           (file-size path)))
-  (define actual (string-downcase (sha256-file path)))
-  (unless (string=? actual (update-artifact-sha256 artifact))
-    (raise-arguments-error 'verify-update-artifact!
-                           "download SHA-256 does not match signed manifest"
-                           "expected"
-                           (update-artifact-sha256 artifact)
-                           "actual"
-                           actual))
+;; Retain the historical integrity diagnostics without matching Waybill's
+;; human-readable messages. Other transfer failures retain structured reasons.
+(define (with-update-integrity-errors thunk)
+  (with-handlers ([exn:fail:waybill:transfer?
+                   (lambda (e)
+                     (case (exn:fail:waybill:transfer-reason e)
+                       [(size-mismatch)
+                        (error 'verify-update-artifact! "download size does not match signed manifest")]
+                       [(digest-mismatch)
+                        (error 'verify-update-artifact! "download SHA-256 does not match signed manifest")]
+                       [else (raise e)]))])
+    (thunk)))
+
+(define (verify-artifact-signature! artifact path public-key)
   (when (update-artifact-signature artifact)
     (unless public-key
       (error 'verify-update-artifact! "artifact signature is present but no public key was supplied"))
@@ -491,34 +491,51 @@
       (error 'verify-update-artifact! "Ed25519 artifact signature verification failed")))
   path)
 
-(define (download-update config candidate destination)
+(define (verify-update-artifact! candidate path #:public-key [public-key #f])
+  (unless (update-candidate? candidate)
+    (raise-argument-error 'verify-update-artifact! "update-candidate?" candidate))
+  (define artifact (update-candidate-artifact candidate))
+  (with-update-integrity-errors
+   (lambda ()
+     (verify-artifact! path
+                       (update-artifact-size artifact)
+                       (update-artifact-sha256 artifact)
+                       #:validate (lambda (file)
+                                    (verify-artifact-signature! artifact file public-key))))))
+
+(define (download-update config
+                         candidate
+                         destination
+                         #:progress [progress void]
+                         #:cancel-evt [cancel-evt #f]
+                         #:connect-timeout-seconds [connect 10]
+                         #:stall-timeout-seconds [stall 60]
+                         #:total-timeout-seconds [total 1800]
+                         #:trusted-ca-file [trusted-ca-file #f])
+  (unless (and (procedure? progress) (procedure-arity-includes? progress 1))
+    (raise-argument-error 'download-update "procedure accepting one argument" progress))
   (define artifact (update-candidate-artifact candidate))
   (define maximum (updater-config-maximum-download-bytes config))
   (unless (https-url? (update-artifact-url artifact))
     (error 'download-update "signed artifact URL must use HTTPS"))
   (when (> (update-artifact-size artifact) maximum)
     (error 'download-update "signed artifact size exceeds configured download limit"))
-  (make-parent-directory* destination)
-  (define partial (path-add-extension destination #".partial"))
-  (when (file-exists? partial)
-    (delete-file partial))
-  (with-handlers ([exn:fail? (lambda (error)
-                               (when (file-exists? partial)
-                                 (delete-file partial))
-                               (raise error))])
-    (define input
-      (open-update-input (update-artifact-url artifact) 'download-update #:https-only? #t))
-    (dynamic-wind void
-                  (lambda ()
-                    (call-with-output-file partial
-                                           #:exists 'truncate/replace
-                                           #:mode 'binary
-                                           (lambda (output)
-                                             (copy-limited! input output maximum 'download-update))))
-                  (lambda () (close-input-port input)))
-    (verify-update-artifact! candidate partial #:public-key (updater-config-public-key config))
-    (rename-file-or-directory partial destination #t)
-    destination))
+  (with-update-integrity-errors
+   (lambda ()
+     (download-artifact!
+      (update-artifact-url artifact)
+      destination
+      #:size (update-artifact-size artifact)
+      #:sha256 (update-artifact-sha256 artifact)
+      #:maximum-bytes maximum
+      #:on-progress progress
+      #:cancel-evt cancel-evt
+      #:connect-timeout-seconds connect
+      #:stall-timeout-seconds stall
+      #:total-timeout-seconds total
+      #:trusted-ca-file trusted-ca-file
+      #:validate (lambda (file)
+                   (verify-artifact-signature! artifact file (updater-config-public-key config)))))))
 
 (define (make-install-plan candidate
                            downloaded-path
