@@ -620,6 +620,72 @@
 (check! "teardown: stats frozen after shutdown"
         (equal? (native-transport-stats nt) stats-after-shutdown))
 
+;; ---- Linux final-close regression qualification (#249) ----
+;; Exercise real GTK windows with independent native transports. Unlike the
+;; single-window conformance case, keep a main window alive while opening and
+;; closing multiple captured popups, then close the main window directly.
+(when (eq? (system-type 'os) 'unix)
+  (define close-dir (make-temporary-file "glaze-close-e2e-~a" 'directory))
+  (dynamic-wind
+   void
+   (lambda ()
+     (call-with-output-file
+      (build-path close-dir "index.html")
+      (lambda (out)
+        (display
+         (string-append
+          "<!DOCTYPE html><html><head><title>loading</title>"
+          "<script src='/glaze/api.js'></script></head><body>close probe"
+          "<script>glaze.invoke('api/ping').then(function () {"
+          "document.title='close probe ready';"
+          "});</script></body></html>")
+         out)))
+     (define routes (list (GET "api/ping" (lambda (_req) (hasheq 'pong #t)))))
+     (define (with-probe label body)
+       (define transport (start-native-transport #:api routes #:public-dir close-dir))
+       (define closes (box 0))
+       (dynamic-wind
+        void
+        (lambda ()
+          (define window
+            (open-webview (native-app-origin)
+                          #:title label
+                          #:width 480
+                          #:height 320
+                          #:native-transport transport
+                          #:on-close (lambda () (set-box! closes (add1 (unbox closes))))))
+          (dynamic-wind
+           void
+           (lambda ()
+             (check! (format "~a: bridge round trip" label)
+                     (wait-until (lambda () (equal? (webview-title window) "close probe ready")) 30))
+             (body window))
+           (lambda ()
+             (log (format "linux close probe: closing ~a" label))
+             (webview-close window)
+             (check! (format "~a: closed" label)
+                     (wait-until (lambda () (webview-closed? window)) 5))
+             (check! (format "~a: callback exactly once" label) (= (unbox closes) 1))
+             (webview-close window)
+             (check! (format "~a: repeated close does not notify" label) (= (unbox closes) 1)))))
+        (lambda ()
+          (define shutdown (thread (lambda () (native-transport-shutdown! transport))))
+          (check! (format "~a: transport shutdown" label) (sync/timeout 10 shutdown)))))
+     (define (capture-probe label window)
+       (define shot (webview-capture! window))
+       (check! (format "~a: capture" label) (and shot (file-exists? shot)))
+       (when (and shot (file-exists? shot))
+         (delete-file shot)))
+     (with-probe
+      "linux main"
+      (lambda (main)
+        (for ([i (in-range 3)])
+          (define label (format "linux popup ~a" i))
+          (with-probe label (lambda (popup) (capture-probe label popup)))
+          (check! "linux main: survives popup close" (not (webview-closed? main))))
+        (capture-probe "linux main after popups" main))))
+   (lambda () (delete-directory/files close-dir))))
+
 ;; ---- per-window denial ----
 ;; Every window is its own identity: run-app carries the full authority,
 ;; but a second window opened with #:capability gets its own transport
