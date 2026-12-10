@@ -131,10 +131,6 @@
                            (write-signed-update-manifest manifest private-key "release-2026" out))
                          #:exists 'truncate/replace)
 
-  ;; Trust only the test CA for this process.
-  (putenv "SSL_CERT_FILE" (path->string ca-pem))
-  (putenv "SSL_CERT_DIR" (path->string work))
-
   (define-values (proc proc-in proc-out proc-err)
     (parameterize ([current-directory work])
       (subprocess #f
@@ -184,10 +180,32 @@
                        "release-2026"
                        0
                        (* 1024 1024)))
+     (define manifest-url (format "https://localhost:~a/manifest.json" port))
      (define fetched
-       (fetch-update-manifest (format "https://localhost:~a/manifest.json" port)
+       (fetch-update-manifest manifest-url
                               public-key
-                              #:key-id "release-2026"))
+                              #:key-id "release-2026"
+                              #:trusted-ca-file ca-pem))
+     (check-equal? fetched manifest)
+     (check-exn #rx"unexpected key"
+                (lambda ()
+                  (fetch-update-manifest manifest-url
+                                         public-key
+                                         #:key-id "wrong-key"
+                                         #:trusted-ca-file ca-pem)))
+     (check-exn #rx"byte limit"
+                (lambda ()
+                  (fetch-update-manifest manifest-url
+                                         public-key
+                                         #:maximum-bytes 1
+                                         #:trusted-ca-file ca-pem)))
+     (define manifest-cancel (make-semaphore 1))
+     (check-exn #rx"cancelled"
+                (lambda ()
+                  (fetch-update-manifest manifest-url
+                                         public-key
+                                         #:cancel-evt (semaphore-peek-evt manifest-cancel)
+                                         #:trusted-ca-file ca-pem)))
      (define candidate (select-update config fetched))
      (check-true (update-candidate? candidate) "the HTTPS manifest selects N+1")
 
