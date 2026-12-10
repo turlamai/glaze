@@ -89,7 +89,7 @@
           (eq? (exn:fail:waybill:transfer-reason e) 'cancelled))
      (list 'phase "cancelled" 'error #f)]
     [(exn:fail:waybill:transfer? e)
-     (list 'phase "error" 'error (symbol->string (exn:fail:waybill:transfer-reason e)))]
+     (list 'phase "error" 'error (string->immutable-string (symbol->string (exn:fail:waybill:transfer-reason e))))]
     [else (list 'phase "error" 'error "update-failed")]))
 
 ;; Admission, worker publication and snapshot transitions share one lock.
@@ -104,15 +104,24 @@
      (define input (prepare))
      (define op (operation (make-semaphore 0) (make-semaphore 0) #f))
      (parameterize-break #f
-       (publish! u 'phase phase 'percent 0 'error #f 'downloadedPath #f)
-       (set-managed-updater-active! u op)
+       ;; Create the worker before publishing admission. If thread creation
+       ;; raises (for example under a shut-down custodian), the old state
+       ;; remains intact and there is no worker-less active operation.
        (set-operation-worker!
         op
         (thread
          (lambda ()
            (with-handlers ([(lambda (_) #t)
                             (lambda (e) (finish! u op (failure-fields e)))])
-             (run op input))))))
+             ;; Admission holds the lock until the worker and state are
+             ;; published together. No transfer may begin before that point.
+             (locked u void)
+             (run op input)))))
+       (when (equal? phase "checking")
+         (set-managed-updater-candidate! u #f)
+         (publish! u 'availableVersion #f))
+       (publish! u 'phase phase 'percent 0 'error #f 'downloadedPath #f)
+       (set-managed-updater-active! u op))
      (void))))
 
 ;; Private seams for deterministic headless tests. No caller-supplied fetch
@@ -124,10 +133,7 @@
   (start!
    u
    "checking"
-   (lambda ()
-     (set-managed-updater-candidate! u #f)
-     (publish! u 'availableVersion #f)
-     #f)
+   (lambda () #f)
    (lambda (op _)
      (define config (managed-updater-config u))
      (define manifest
