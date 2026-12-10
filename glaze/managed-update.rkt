@@ -67,13 +67,21 @@
             (reap! u)
             (managed-updater-snapshot u))))
 
-(define (finish! u op fields)
-  (locked u
-          (lambda ()
-            (when (eq? op (managed-updater-active u))
-              (apply publish! u fields)
-              (set-managed-updater-active! u #f)
-              (semaphore-post (operation-done op))))))
+(define (finish! u op fields #:check? [check? #f] #:candidate [candidate #f])
+  (locked
+   u
+   (lambda ()
+     (when (eq? op (managed-updater-active u))
+       ;; Check cancellation and publish the candidate atomically. Download
+       ;; success is different: the verified destination already exists.
+       (cond
+         [(and check? (sync/timeout 0 (semaphore-peek-evt (operation-cancel op))))
+          (publish! u 'phase "cancelled" 'error #f)]
+         [else
+          (when check? (set-managed-updater-candidate! u candidate))
+          (apply publish! u fields)])
+       (set-managed-updater-active! u #f)
+       (semaphore-post (operation-done op))))))
 
 (define (failure-fields e)
   (cond
@@ -104,8 +112,7 @@
          (lambda ()
            (with-handlers ([(lambda (_) #t)
                             (lambda (e) (finish! u op (failure-fields e)))])
-             (define fields (run op input))
-             (finish! u op fields))))))
+             (run op input))))))
      (void))))
 
 ;; Private seams for deterministic headless tests. No caller-supplied fetch
@@ -130,18 +137,12 @@
                         #:cancel-evt (semaphore-peek-evt (operation-cancel op))
                         #:trusted-ca-file (managed-updater-ca u)))
      (define candidate (select-update config manifest #:installer (managed-updater-installer u)))
-     (locked
-      u
-      (lambda ()
-        (cond
-          [(sync/timeout 0 (semaphore-peek-evt (operation-cancel op)))
-           (list 'phase "cancelled" 'error #f)]
-          [else
-           (set-managed-updater-candidate! u candidate)
-           (list 'phase (if candidate "available" "up-to-date")
-                 'availableVersion
-                 (and candidate
-                      (string->immutable-string (update-manifest-version manifest))))]))))))
+     (finish! u op
+              (list 'phase (if candidate "available" "up-to-date")
+                    'availableVersion
+                    (and candidate
+                         (string->immutable-string (update-manifest-version manifest))))
+              #:check? #t #:candidate candidate))))
 
 (define (managed-updater-start-download! u)
   (start!
@@ -169,9 +170,10 @@
                                                        (min 99 (quotient (* n 100) size))))))))))
      ;; Once Waybill returns, publication succeeded. A late cancellation
      ;; request must not change that outcome to cancelled.
-     (list 'phase "downloaded"
-           'percent 100
-           'downloadedPath (string->immutable-string (path->string path))))))
+     (finish! u op
+              (list 'phase "downloaded"
+                    'percent 100
+                    'downloadedPath (string->immutable-string (path->string path)))))))
 
 (define (managed-updater-cancel! u)
   (locked
