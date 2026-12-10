@@ -8,11 +8,11 @@
 (require (only-in waybill
                   verify-artifact!
                   download-artifact!
+                  fetch-https-bytes
                   exn:fail:waybill:transfer?
                   exn:fail:waybill:transfer-reason)
          json
          net/base64
-         net/http-client
          net/url
          racket/file
          racket/list
@@ -81,66 +81,14 @@
 (struct install-plan (candidate downloaded-path backup-path install restart rollback) #:transparent)
 
 ;; --------------------------------------------------------------------------
-;; Shared transport: user agent, redirect policy, bounded input. The signed
-;; manifest fetch and the artifact download both ride on this; there is no
-;; unsigned manifest path — a feed that glaze will act on is always
-;; Ed25519-verified first.
-
-(define updater-user-agent '("User-Agent: Glaze-Updater/1"))
-(define updater-max-redirects 10)
-(define redirect-statuses '(301 302 303 307 308))
-
-(define (status-code status who)
-  (define text (bytes->string/latin-1 status))
-  (define match (regexp-match #px"(?:^|[ ])([0-9]{3})(?:[ ]|$)" text))
-  (unless match
-    (error who "invalid HTTP status line: ~a" text))
-  (string->number (second match)))
-
-(define (response-header headers wanted)
-  (for/or ([line (in-list headers)])
-    (define text (bytes->string/latin-1 line))
-    (define separator
-      (for/or ([character (in-string text)]
-               [index (in-naturals)]
-               #:when (char=? character #\:))
-        index))
-    (and separator
-         (string-ci=? (substring text 0 separator) wanted)
-         (string-trim (substring text (add1 separator))))))
-
-(define (http-url? value)
+;; Waybill owns HTTPS transfer; Glaze retains signed metadata policy.
+(define (https-url? value)
   (and (string? value)
        (with-handlers ([exn:fail? (lambda (_) #f)])
          (define parsed (string->url value))
-         (and (member (string-downcase (or (url-scheme parsed) "")) '("http" "https"))
-              (non-empty-string? (url-host parsed))))))
-
-;; Return the response body after resolving redirects ourselves.  In
-;; particular, http-sendrecv/url does not follow the GitHub release aliases
-;; used by desktop updaters.  The caller owns the returned input port.
-(define (open-update-input url who #:https-only? [https-only? #f])
-  (let loop ([current-url url]
-             [remaining updater-max-redirects])
-    (unless (http-url? current-url)
-      (raise-arguments-error who "URL is not absolute HTTP(S)" "url" current-url))
-    (when (and https-only? (not (https-url? current-url)))
-      (raise-arguments-error who "redirect target must use HTTPS" "url" current-url))
-    (define-values (status headers input)
-      (http-sendrecv/url (string->url current-url) #:headers updater-user-agent))
-    (define code (status-code status who))
-    (define location (and (member code redirect-statuses) (response-header headers "Location")))
-    (cond
-      [location
-       (close-input-port input)
-       (when (zero? remaining)
-         (error who "too many redirects fetching ~a" url))
-       (define next-url (url->string (combine-url/relative (string->url current-url) location)))
-       (loop next-url (sub1 remaining))]
-      [(<= 200 code 299) input]
-      [else
-       (close-input-port input)
-       (error who "HTTP request failed with status ~a for ~a" code current-url)])))
+         (and (equal? (url-scheme parsed) "https")
+              (non-empty-string? (url-host parsed))
+              (not (url-user parsed))))))
 
 (define (verify-file-sha256 path expected-hex)
   (and (string? expected-hex)
@@ -411,37 +359,28 @@
 ;; --------------------------------------------------------------------------
 ;; Selection, bounded download, verification, and rollback orchestration
 
-(define (copy-limited! input output limit who)
-  (define buffer (make-bytes 65536))
-  (let loop ([total 0])
-    (define count (read-bytes-avail! buffer input))
-    (cond
-      [(eof-object? count) total]
-      [else
-       (define next (+ total count))
-       (when (> next limit)
-         (error who "response exceeds configured byte limit"))
-       (write-bytes buffer output 0 count)
-       (loop next)])))
-
-(define (https-url? value)
-  (and (http-url? value) (string-ci=? (url-scheme (string->url value)) "https")))
-
 (define (fetch-update-manifest manifest-url
                                public-key
                                #:key-id [key-id #f]
-                               #:maximum-bytes [maximum-bytes (* 1024 1024)])
+                               #:maximum-bytes [maximum-bytes (* 1024 1024)]
+                               #:connect-timeout-seconds [connect 10]
+                               #:stall-timeout-seconds [stall 10]
+                               #:total-timeout-seconds [total 30]
+                               #:cancel-evt [cancel-evt #f]
+                               #:trusted-ca-file [trusted-ca-file #f])
   (unless (https-url? manifest-url)
-    (raise-argument-error 'fetch-update-manifest "HTTPS URL string" manifest-url))
-  (define input (open-update-input manifest-url 'fetch-update-manifest #:https-only? #t))
-  (dynamic-wind void
-                (lambda ()
-                  (define output (open-output-bytes))
-                  (copy-limited! input output maximum-bytes 'fetch-update-manifest)
-                  (verify-signed-update-manifest (open-input-bytes (get-output-bytes output))
-                                                 public-key
-                                                 #:key-id key-id))
-                (lambda () (close-input-port input))))
+    (raise-argument-error 'fetch-update-manifest "HTTPS URL string without userinfo" manifest-url))
+  (define bytes
+    (fetch-https-bytes manifest-url
+                       #:maximum-bytes maximum-bytes
+                       #:connect-timeout-seconds connect
+                       #:stall-timeout-seconds stall
+                       #:total-timeout-seconds total
+                       #:cancel-evt cancel-evt
+                       #:trusted-ca-file trusted-ca-file))
+  ;; TLS authenticates the connection, not the release envelope. Retain
+  ;; Glaze's exact-payload Ed25519 verification before decoding metadata.
+  (verify-signed-update-manifest (open-input-bytes bytes) public-key #:key-id key-id))
 
 (define (select-update config manifest #:installer [installer #f])
   (unless (updater-config? config)
