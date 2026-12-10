@@ -46,6 +46,7 @@ origins.
 | Manifest redirects | 10, HTTPS-only, no URL userinfo |
 | Manifest transfer deadlines | 10 s connection, 10 s stall, 30 s total |
 | Artifact download | `updater-config-maximum-download-bytes`, required per application |
+| Artifact transfer deadlines | 10 s connection, 60 s stall, 1800 s total |
 | Artifact size | Must equal the signed `size`; checked before hashing |
 | Artifact digest | SHA-256 must equal the signed value |
 | Signature | Ed25519 over the artifact when the manifest carries one |
