@@ -13,6 +13,7 @@
          racket/tcp
          rackunit
          glaze/signing
+         glaze/managed-update
          glaze/update)
 
 (define work (make-temporary-file "glaze-https-update-~a" 'directory))
@@ -242,6 +243,24 @@
      (check-false (for/or ([entry (in-list (directory-list work))])
                     (regexp-match? #rx"^waybill-download-" (path->string entry))))
 
+     ;; Exercise the production controller, not its headless test seams:
+     ;; real signed metadata, real TLS, real artifact publication.
+     (define managed-path (build-path work "managed.tar.gz"))
+     (define updater
+       (make-managed-updater config manifest-url managed-path
+                             #:installer 'tar.gz
+                             #:trusted-ca-file ca-pem))
+     (managed-updater-start-check! updater)
+     (check-true (managed-updater-wait updater 40))
+     (check-equal? (hash-ref (managed-updater-state updater) 'phase) "available")
+     (managed-updater-start-download! updater)
+     (check-true (managed-updater-wait updater 40))
+     (define managed-state (managed-updater-state updater))
+     (check-equal? (hash-ref managed-state 'phase) "downloaded")
+     (check-equal? (hash-ref managed-state 'percent) 100)
+     (check-equal? (hash-ref managed-state 'downloadedPath) (path->string managed-path))
+     (check-equal? (file->bytes managed-path) original)
+
      ;; Corrupting the served bytes must fail the digest check.
      (define bytes (file->bytes archive))
      (bytes-set! bytes 10 (bitwise-xor 255 (bytes-ref bytes 10)))
@@ -251,6 +270,13 @@
       (lambda ()
         (download-update config candidate (build-path work "bad.tar.gz") #:trusted-ca-file ca-pem)))
      (check-false (file-exists? (build-path work "bad.tar.gz")))
+
+     ;; A corrupt retry must not overwrite the already verified artifact.
+     (managed-updater-start-download! updater)
+     (check-true (managed-updater-wait updater 40))
+     (check-equal? (hash-ref (managed-updater-state updater) 'phase) "error")
+     (check-false (hash-ref (managed-updater-state updater) 'downloadedPath))
+     (check-equal? (file->bytes managed-path) original)
 
      ;; Install the verified copy (download-update verified it).
      (define extract (build-path work "extract"))
