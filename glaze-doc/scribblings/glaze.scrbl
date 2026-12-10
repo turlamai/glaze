@@ -1340,12 +1340,22 @@ kind and arguments, and an optional second Ed25519 signature.
                                 [public-key path-string?]
                                 [#:key-id key-id (or/c #f string?) #f]
                                 [#:maximum-bytes maximum-bytes exact-positive-integer?
-                                 (* 1024 1024)])
+                                 (* 1024 1024)]
+                                [#:connect-timeout-seconds connect real? 10]
+                                [#:stall-timeout-seconds stall real? 10]
+                                [#:total-timeout-seconds total real? 30]
+                                [#:cancel-evt cancel-evt (or/c #f evt?) #f]
+                                [#:trusted-ca-file trusted-ca-file (or/c #f path-string?) #f])
          update-manifest?]{
-Downloads an HTTPS manifest with a hard byte limit and verifies its signature.
-If @racket[key-id] is provided, a valid signature from any other release key
-is rejected. Redirects are followed for at most ten hops, and every target
-must remain HTTPS.
+Uses Waybill to fetch a bounded HTTPS response, then verifies the original
+signed payload before parsing it. If @racket[key-id] is provided, a valid
+signature from any other release key is rejected. Redirects are followed
+for at most ten hops; all targets must use HTTPS without userinfo.
+Certificate and hostname verification remain mandatory, including with an
+explicit CA file, which replaces default roots for this request only.
+Connection, stall and total transfer deadlines are finite positive seconds.
+A persistent ready cancellation event aborts transfer; it does not interrupt
+subsequent synchronous signature verification.
 }
 
 @defproc[(select-update [config updater-config?]

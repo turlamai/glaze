@@ -113,7 +113,11 @@ this page does not duplicate it.
 Operational rules:
 
 - Fetch manifests over HTTPS only; redirects must stay HTTPS and are capped.
-  The default manifest read limit is 1 MiB.
+  The default manifest read limit is 1 MiB. Waybill enforces verified TLS,
+  a 10-second connection deadline, a 10-second stall deadline and a
+  30-second total transfer deadline. These can be overridden per request;
+  a private CA file replaces default trust roots without disabling hostname
+  verification. Glaze still authenticates the signed payload independently.
 - Set `expected-key-id` (the `#:key-id` argument) so a manifest signed by a
   different key is rejected even when that key is valid.
 - Verify the artifact's size, SHA-256 and, when present, its Ed25519

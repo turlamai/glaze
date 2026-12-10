@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Select the signed update artifact by installed package format with optional
+  `select-update #:installer`, without falling back to a different format.
+- Delegate artifact and manifest HTTPS transport to Waybill, with bounded
+  connection, stall and total deadlines, scoped CA trust and cancellation.
+  Artifact transfers report cumulative progress and publish only verified
+  bytes. Keep Glaze's existing schema-1 signature and key-ID checks.
+
 ### Fixed
 
 - Windows WebView2: retain owned COM interfaces explicitly and release them
