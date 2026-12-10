@@ -595,7 +595,7 @@
   (check-equal? (win-dialog-path-parts (padded (wstr single))) (list single))
   (define unicode "C:\\test\\证据.json")
   (check-equal? (win-dialog-path-parts (padded (wstr unicode))) (list unicode))
-  (check-equal? (win-dialog-path-parts
-                 (padded (bytes-append (wstr "C:\\test") (wstr "a.json") (wstr "b.json"))))
-                '("C:\\test" "a.json" "b.json"))
+  (check-equal?
+   (win-dialog-path-parts (padded (bytes-append (wstr "C:\\test") (wstr "a.json") (wstr "b.json"))))
+   '("C:\\test" "a.json" "b.json"))
   (check-equal? (win-dialog-path-parts (make-bytes 32)) '()))
