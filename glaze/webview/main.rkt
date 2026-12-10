@@ -229,24 +229,44 @@
                                             (exn-message error)))])
         (define state (backend-window-state handle))
         (when state
-          (write-window-state! state-path state))))
-    (on-close))
+          (write-window-state! state-path state)))))
+  (define windows? (eq? (system-type 'os) 'windows))
   (define (attempt)
     (with-handlers ([exn:fail? (lambda (e)
                                  (remember-webview-error! e)
                                  #f)])
-      ((ref 'open-webview) url
-                           #:title title
-                           #:width (if normalized-state
-                                       (window-state-width normalized-state)
-                                       width)
-                           #:height (if normalized-state
-                                        (window-state-height normalized-state)
-                                        height)
-                           #:devtools? devtools?
-                           #:appearance appearance
-                           #:native-transport native-transport
-                           #:on-close save-before-close)))
+      (define actual-width
+        (if normalized-state
+            (window-state-width normalized-state)
+            width))
+      (define actual-height
+        (if normalized-state
+            (window-state-height normalized-state)
+            height))
+      (define native-open (ref 'open-webview))
+      (if windows?
+          ;; The Windows backend has a private geometry hook and a
+          ;; post-teardown application notification. Other backends keep
+          ;; the existing combined callback contract.
+          (native-open url
+                       #:title title
+                       #:width actual-width
+                       #:height actual-height
+                       #:devtools? devtools?
+                       #:appearance appearance
+                       #:native-transport native-transport
+                       #:before-close save-before-close
+                       #:on-close on-close)
+          (native-open url
+                       #:title title
+                       #:width actual-width
+                       #:height actual-height
+                       #:devtools? devtools?
+                       #:appearance appearance
+                       #:native-transport native-transport
+                       #:on-close (lambda ()
+                                    (save-before-close)
+                                    (on-close))))))
   ;; WebView2 can abort controller creation with E_ABORT when its runtime is
   ;; still settling (a known CI-runner race, not a missing dependency). One
   ;; short retry with a fresh environment is safe; a real failure still

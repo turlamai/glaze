@@ -1,0 +1,77 @@
+name: Windows Theme ABI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/webview2-theme-abi.cpp'
+      - '.github/workflows/windows-theme-abi.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sdk-layout:
+    name: SDK layout (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: x64
+          - os: windows-11-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Restore pinned official WebView2 SDK
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP 'webview2-sdk'
+          nuget install Microsoft.Web.WebView2 -Version 1.0.2903.40 -Source https://api.nuget.org/v3/index.json -OutputDirectory $sdk -NonInteractive
+          if ($LASTEXITCODE -ne 0) { throw 'SDK restore failed' }
+          $include = Join-Path $sdk 'Microsoft.Web.WebView2.1.0.2903.40\build\native\include'
+          if (!(Test-Path (Join-Path $include 'WebView2.h'))) { throw 'Missing SDK header' }
+          "WEBVIEW2_SDK_INCLUDE=$include" >> $env:GITHUB_ENV
+
+      - name: Compile and run native ABI probe
+        shell: pwsh
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio C++ toolchain not found' }
+          $devcmd = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+          $out = Join-Path $env:RUNNER_TEMP 'theme-abi.txt'
+          $exe = Join-Path $env:RUNNER_TEMP 'webview2-theme-abi.exe'
+          $src = Join-Path $env:GITHUB_WORKSPACE 'scripts\webview2-theme-abi.cpp'
+          $cmd = Join-Path $env:RUNNER_TEMP 'theme-abi.cmd'
+          @"
+          @echo off
+          call "$devcmd" -arch=$env:TARGET_ARCH
+          if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /W4 /I"$env:WEBVIEW2_SDK_INCLUDE" /Fe:"$exe" "$src"
+          if errorlevel 1 exit /b 1
+          "$exe" > "$out"
+          if errorlevel 1 exit /b 1
+          "@ | Set-Content -Path $cmd -Encoding ascii
+          & cmd.exe /d /c $cmd
+          if ($LASTEXITCODE -ne 0) { throw 'ABI probe failed' }
+          $report = Get-Content $out -Raw
+          if ($report -notmatch '(?m)^pointer-bytes=8\r?$') { throw 'Expected 64-bit ABI' }
+          $header = Get-Content (Join-Path $env:WEBVIEW2_SDK_INCLUDE 'WebView2.h') -Raw
+          $iid = [regex]::Match($header, 'MIDL_INTERFACE\("([0-9A-Fa-f-]+)"\)\s*ICoreWebView2_13\s*:')
+          if (!$iid.Success) { throw 'ICoreWebView2_13 IID not found in official header' }
+          "ICoreWebView2_13.IID=$($iid.Groups[1].Value)" | Add-Content $out
+          Get-Content $out
+
+      - name: Upload SDK ABI evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: webview2-theme-abi-${{ matrix.arch }}
+          path: ${{ runner.temp }}/theme-abi.txt
+          if-no-files-found: error

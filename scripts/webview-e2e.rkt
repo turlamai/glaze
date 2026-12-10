@@ -46,6 +46,7 @@
          racket/string
          racket/tcp
          ffi/unsafe
+         ffi/unsafe/atomic
          glaze/api
          glaze/api-macros
          glaze/app
@@ -138,6 +139,10 @@
 (printf "[e2e] server up on ~a, backend-supported?=~a\n" port (webview-supported?))
 
 (define closed? (box #f))
+(define close-count 0)
+(define close-atomic? #f)
+(define close-native-destroyed? #f)
+(define close-state-saved? #f)
 (define state-path (make-temporary-file "glaze-window-state-e2e-~a.json"))
 (define wv
   (open-window (format "http://127.0.0.1:~a/" port)
@@ -145,7 +150,15 @@
                #:width 640
                #:height 480
                #:window-state state-path
-               #:on-close (lambda () (set-box! closed? #t))))
+               #:on-close (lambda ()
+                            (set! close-count (add1 close-count))
+                            (set! close-atomic? (in-atomic-mode?))
+                            (when (eq? (system-type 'os) 'windows)
+                              (define native-hwnd
+                                (dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd))
+                              (set! close-native-destroyed? (not (native-hwnd (webview-handle wv))))
+                              (set! close-state-saved? (window-state? (read-window-state state-path))))
+                            (set-box! closed? #t))))
 (check! "open: open-window returns webview" (webview? wv))
 (unless (webview? wv)
   (printf "[e2e] backend unavailable on this host — FAIL\n")
@@ -222,6 +235,82 @@
   (webview-set-menu! wv '())
   (send-menu! 1)
   (check! "menu: removed callback no longer dispatches" (= new-count before-removal)))
+
+;; Windows resource soak, enabled in the Windows E2E job.
+;; For local runs set GLAZE_WINDOWS_MENU_SOAK=1 on a quiet desktop.
+;; IsMenu checks detached native handles directly; GetGuiResources samples
+;; process-wide USER objects, not private bytes or the WebView2 child heap.
+(when (and (eq? (system-type 'os) 'windows)
+           (equal? (getenv "GLAZE_WINDOWS_MENU_SOAK") "1"))
+  (define user32 (ffi-lib "user32"))
+  (define kernel32 (ffi-lib "kernel32"))
+  (define GetMenu (get-ffi-obj "GetMenu" user32 (_fun _pointer -> _pointer)))
+  (define IsMenu (get-ffi-obj "IsMenu" user32 (_fun _pointer -> _bool)))
+  (define GetCurrentProcess
+    (get-ffi-obj "GetCurrentProcess" kernel32 (_fun -> _pointer)))
+  (define GetGuiResources
+    (get-ffi-obj "GetGuiResources" user32 (_fun _pointer _uint -> _uint)))
+  (define hwnd
+    ((dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd)
+     (webview-handle wv)))
+  (define process (GetCurrentProcess))
+  (define (user-objects) (GetGuiResources process 1)) ; GR_USEROBJECTS
+  (define (install-menu! n)
+    (webview-set-menu!
+     wv
+     (list (make-menu (format "Soak ~a" n)
+                      (list (make-menu-item "One")
+                            (make-menu-item "Two")
+                            (make-menu-item "Three"))))))
+  (dynamic-wind
+   void
+   (lambda ()
+     ;; Warm up native menu machinery before taking the baseline.
+     (for ([i (in-range 10)]) (install-menu! i))
+     (define before (user-objects))
+     (define peak before)
+     (define detached-ok? #t)
+     (define samples-ok? (positive? before))
+     (define rollback-ok? #t)
+     (define (sample!)
+       (define count (user-objects))
+       (unless (positive? count)
+         (set! samples-ok? #f))
+       (set! peak (max peak count)))
+     (for ([i (in-range 200)])
+       (define previous (GetMenu hwnd))
+       (install-menu! i)
+       (define current (GetMenu hwnd))
+       (unless (and previous current (IsMenu current) (not (IsMenu previous)))
+         (set! detached-ok? #f))
+       (sample!)
+       ;; Exercise failure after a native submenu has been allocated.
+       ;; The installed menu must survive and the failed construction
+       ;; must not leave its temporary USER objects behind.
+       (when (zero? (modulo i 5))
+         (define rejected?
+           (with-handlers ([exn:fail? (lambda (_) #t)])
+             (webview-set-menu!
+              wv (list (make-menu "Partial" (list (make-menu-item "Action"))) 'invalid-menu))
+             #f))
+         (define retained (GetMenu hwnd))
+         (unless (and rejected? retained current
+                      (= (cast retained _pointer _uintptr)
+                         (cast current _pointer _uintptr))
+                      (IsMenu retained))
+           (set! rollback-ok? #f))
+         (sample!)))
+     (define after (user-objects))
+     (log (format "menu soak: USER objects baseline=~a peak=~a final=~a"
+                  before peak after))
+     (check! "menu soak: 200 detached handles destroyed" detached-ok?)
+     (check! "menu soak: 40 failed replacements retain installed handle" rollback-ok?)
+     (check! "menu soak: USER object sampling available" (and samples-ok? (positive? after)))
+     ;; Process-wide noise can add a few unrelated USER objects; this is
+     ;; a bounded-growth gate rather than an exact per-menu object count.
+     (check! "menu soak: bounded USER object growth"
+             (and samples-ok? (positive? after) (<= (- peak before) 16) (<= (- after before) 8))))
+   (lambda () (webview-set-menu! wv '()))))
 
 ;; Exercise the appearance request contract independently of page styling.
 (check! "appearance: defaults to system" (eq? (webview-appearance wv) 'system))
@@ -399,7 +488,23 @@
 (check! "navigation policy: foreign Host refused" (equal? foreign-status 403))
 (check! "navigation policy: loopback Host served" (equal? loopback-status 200))
 
-(webview-close wv)
+(cond
+  [(eq? (system-type 'os) 'windows)
+   (define SendMessageW
+     (get-ffi-obj "SendMessageW" (ffi-lib "user32") (_fun _pointer _uint _uintptr _intptr -> _intptr)))
+   (define hwnd
+     ((dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd) (webview-handle wv)))
+   ;; Both requests are delivered on a native callback stack. The pump
+   ;; must own the eventual close, invoking the application only once.
+   (SendMessageW hwnd #x0010 0 0)
+   (SendMessageW hwnd #x0010 0 0)
+   (check! "close: Windows WM_CLOSE reaches deferred teardown"
+           (wait-until (lambda () (and (unbox closed?) (webview-closed? wv)))))
+   (check! "close: Windows on-close runs outside atomic mode" (not close-atomic?))
+   (check! "close: Windows repeated WM_CLOSE fires callback once" (= close-count 1))
+   (check! "close: Windows notification follows native HWND destruction" close-native-destroyed?)
+   (check! "close: Windows geometry saved before application notification" close-state-saved?)]
+  [else (webview-close wv)])
 (sleep 0.5)
 (check! "close: on-close fired" (unbox closed?))
 (check! "appearance: closed window reports closed" (webview-closed? wv))
@@ -558,6 +663,23 @@
 
 (define nt (start-native-transport #:api nt-routes #:events conf-bus #:public-dir nt-dir))
 (define nt-closed? (box #f))
+(define windows-handler-count
+  (and (eq? (system-type 'os) 'windows)
+       (dynamic-require 'glaze/webview/webview-windows 'win:live-event-handler-count)))
+(define handlers-before (and windows-handler-count (windows-handler-count)))
+(define windows-completion-count
+  (and (eq? (system-type 'os) 'windows)
+       (dynamic-require 'glaze/webview/webview-windows 'win:live-completion-handler-count)))
+(define windows-options-count
+  (and (eq? (system-type 'os) 'windows)
+       (dynamic-require 'glaze/webview/webview-windows 'win:live-options-count)))
+(define windows-apartment-activity-count
+  (and (eq? (system-type 'os) 'windows)
+       (dynamic-require 'glaze/webview/webview-windows 'win:apartment-activity-count)))
+(when windows-completion-count
+  (check! "open: earlier Windows creation handlers retired"
+          (zero? (windows-completion-count))))
+(define options-before (and windows-options-count (windows-options-count)))
 (define ntw
   (open-webview (native-app-origin)
                 #:title "glaze e2e native"
@@ -566,6 +688,9 @@
                 #:native-transport nt
                 #:on-close (lambda () (set-box! nt-closed? #t))))
 (check! "open: native window opens" (webview? ntw))
+(when windows-handler-count
+  (check! "open: native bridge owns two event handlers"
+          (= (windows-handler-count) (+ handlers-before 2))))
 (define nt-url-ok?
   (wait-until (lambda ()
                 (and (webview-url ntw) (string-prefix? (webview-url ntw) (native-app-origin))))))
@@ -612,6 +737,22 @@
 (check! "close: URL unavailable" (not (webview-url ntw)))
 (check! "close: capture unavailable" (not (webview-capture! ntw)))
 (check! "close: geometry unavailable" (not (webview-window-state ntw)))
+(when (eq? (system-type 'os) 'windows)
+  ;; Keep the transport alive during close; late WebView2 callbacks must
+  ;; not retain a usable interface or require a second Release.
+  (webview-close ntw)
+  (check! "close: repeated Windows native close is safe" (webview-closed? ntw))
+  (check! "close: repeated Windows close leaves title unavailable" (not (webview-title ntw)))
+  (check! "close: repeated Windows close leaves URL unavailable" (not (webview-url ntw)))
+  (check! "close: native event handler count returns to baseline"
+          (wait-until (lambda () (= (windows-handler-count) handlers-before)) 5))
+  (check! "close: Windows creation handlers retired"
+          (wait-until (lambda () (zero? (windows-completion-count))) 5))
+  ;; The runtime may keep an options reference for its environment.
+  ;; Compare against the baseline after native close, not immediately
+  ;; after the asynchronous creation request has returned.
+  (check! "close: Windows options count returns to baseline"
+          (wait-until (lambda () (<= (windows-options-count) options-before)) 10)))
 (define sd1-thread (thread (lambda () (native-transport-shutdown! nt))))
 (check! "teardown: shutdown returns promptly" (sync/timeout 10 sd1-thread))
 (define stats-after-shutdown (native-transport-stats nt))
@@ -753,6 +894,304 @@
         (equal? (and (hash? (unbox pw-denied)) (hash-ref (unbox pw-denied) 'code))
                 "capability-denied"))
 (delete-directory/files pw-dir)
+
+;; ---- Windows native lifecycle: overlapping windows and reopen ----
+;; Independent transports keep each window's bridge and resource handlers
+;; distinct. Close one while the other is live, then reopen a fresh pair.
+(when (eq? (system-type 'os) 'windows)
+  (define lifecycle-dir (make-temporary-file "glaze-win-lifecycle-~a" 'directory))
+  (define baseline (windows-handler-count))
+  (define options-baseline (windows-options-count))
+  (define activity-baseline (windows-apartment-activity-count))
+  (define (with-native-window proc)
+    (define transport (start-native-transport #:api '() #:public-dir lifecycle-dir))
+    (dynamic-wind
+     void
+     (lambda ()
+       (define w (open-webview (native-app-origin)
+                               #:title "Windows lifecycle"
+                               #:width 400
+                               #:height 300
+                               #:native-transport transport))
+       (dynamic-wind void (lambda () (proc w)) (lambda () (webview-close w))))
+     (lambda () (native-transport-shutdown! transport))))
+  (dynamic-wind
+   void
+   (lambda ()
+     (call-with-output-file
+      (build-path lifecycle-dir "index.html")
+      (lambda (o) (display "<!doctype html><title>Lifecycle ready</title>" o)))
+     (for ([cycle (in-range 2)])
+       (with-native-window
+        (lambda (first)
+          (with-native-window
+           (lambda (second)
+             (check! "lifecycle: both windows loaded"
+                     (wait-until (lambda ()
+                                   (and (equal? (webview-title first) "Lifecycle ready")
+                                        (equal? (webview-title second) "Lifecycle ready")))
+                                 30))
+             (check! "lifecycle: two windows own four event handlers"
+                     (= (windows-handler-count) (+ baseline 4)))
+             (check! "lifecycle: apartment holds both windows and four event handlers"
+                     (>= (windows-apartment-activity-count) (+ activity-baseline 6)))
+             (define closing (if (zero? cycle) first second))
+             (define surviving (if (zero? cycle) second first))
+             (webview-close closing)
+             (check! "lifecycle: closing one window releases only its handlers"
+                     (wait-until (lambda () (= (windows-handler-count) (+ baseline 2))) 5))
+             (check! "lifecycle: surviving native window remains usable"
+                     (and (not (webview-closed? surviving))
+                          (equal? (webview-title surviving) "Lifecycle ready")))))))
+       (check! "lifecycle: event handlers return to baseline after pair closes"
+               (wait-until (lambda () (= (windows-handler-count) baseline)) 5))
+       (check! "lifecycle: completion handlers retire after reopen"
+               (wait-until (lambda () (zero? (windows-completion-count))) 5))
+       (check! "lifecycle: options return to baseline after pair closes"
+               (wait-until (lambda () (<= (windows-options-count) options-baseline)) 10))
+       (check! "lifecycle: apartment activities return to baseline after pair closes"
+               (wait-until (lambda () (<= (windows-apartment-activity-count) activity-baseline)) 10))))
+   (lambda () (delete-directory/files lifecycle-dir))))
+
+;; ---- Windows concurrent close: native completion precedes app teardown ----
+(when (eq? (system-type 'os) 'windows)
+  (define raw-open (dynamic-require 'glaze/webview/webview-windows 'open-webview))
+  (define raw-close (dynamic-require 'glaze/webview/webview-windows 'close))
+  (define raw-hwnd (dynamic-require 'glaze/webview/webview-windows 'win:webview-hwnd))
+  (define entered (make-semaphore 0))
+  (define proceed (make-semaphore 0))
+  (define second-entered (make-semaphore 0))
+  (define second-done (make-semaphore 0))
+  (define close-calls 0)
+  (define hwnd-at-notification 'not-called)
+  (define w
+    (raw-open "about:blank"
+              #:title "Concurrent close"
+              #:before-close (lambda ()
+                               ;; The same owner may reenter without waiting.
+                               (raw-close w)
+                               (semaphore-post entered)
+                               (sync/timeout 10 proceed))
+              #:on-close (lambda ()
+                           (set! close-calls (add1 close-calls))
+                           (set! hwnd-at-notification (raw-hwnd w))
+                           (raw-close w))))
+  (define first (thread (lambda () (raw-close w))))
+  (check! "concurrent close: first owner entered pre-close" (sync/timeout 5 entered))
+  (define second
+    (thread (lambda ()
+              (semaphore-post second-entered)
+              (raw-close w)
+              (semaphore-post second-done))))
+  (check! "concurrent close: second caller entered" (sync/timeout 5 second-entered))
+  (check! "concurrent close: second caller waits for native cleanup" (not (sync/timeout 0.1 second-done)))
+  (semaphore-post proceed)
+  (check! "concurrent close: second caller returns" (sync/timeout 10 second-done))
+  (check! "concurrent close: original owner returns" (sync/timeout 10 (thread-dead-evt first)))
+  (check! "concurrent close: waiting caller terminates" (sync/timeout 5 (thread-dead-evt second)))
+  (check! "concurrent close: native handle destroyed" (not (raw-hwnd w)))
+  (check! "concurrent close: notification after destruction and exactly once"
+          (and (= close-calls 1) (not hwnd-at-notification))))
+
+;; ---- Windows asynchronous startup failure with no surviving window ----
+;; Bypass the public open retry so the first real native failure is observed.
+;; No sleeps inside a COM callback, and no synthetic interface pointers.
+(when (eq? (system-type 'os) 'windows)
+  (define raw-open (dynamic-require 'glaze/webview/webview-windows 'open-webview))
+  (define raw-close (dynamic-require 'glaze/webview/webview-windows 'close))
+  (define inject-abort
+    (dynamic-require '(submod glaze/webview/webview-windows test-support) 'abort-startup-after-request))
+  (define callback-counts
+    (dynamic-require '(submod glaze/webview/webview-windows test-support) 'late-startup-callback-counts))
+  (for ([phase (in-list '(environment controller))] [index (in-naturals)])
+    (define before (callback-counts))
+    (define activity-baseline (windows-apartment-activity-count))
+    (define options-baseline (windows-options-count))
+    (define events-baseline (windows-handler-count))
+    (define close-calls 0)
+    (define started (current-inexact-milliseconds))
+    ;; The initiating transport/application may destroy its custodian
+    ;; immediately after startup failure. The native completion pump must
+    ;; survive that teardown without retaining application workers.
+    (define initiating-custodian (make-custodian))
+    (define result-channel (make-channel))
+    (define initiator #f)
+    (define failure
+      (dynamic-wind
+       void
+       (lambda ()
+         (set! initiator
+               (parameterize ([current-custodian initiating-custodian])
+                 (thread
+                  (lambda ()
+                    (define result
+                      (with-handlers ([exn:fail? exn-message])
+                        (define unexpected
+                          (parameterize ([inject-abort phase])
+                            (raw-open "about:blank"
+                                      #:title "Injected startup abort"
+                                      #:on-close (lambda () (set! close-calls (add1 close-calls))))))
+                        (raw-close unexpected)
+                        #f))
+                    (channel-put result-channel (box result))
+                    ;; Model the transport worker's continued lifetime until
+                    ;; its owning application stops it.
+                    (sync never-evt)))))
+         (define result (sync/timeout 20 result-channel))
+         (and result (unbox result)))
+       (lambda () (custodian-shutdown-all initiating-custodian))))
+    (check! (format "startup abort (~a): initiating custodian shut down" phase)
+            (custodian-shut-down? initiating-custodian))
+    (check! (format "startup abort (~a): initiating worker terminated" phase)
+            (and initiator (sync/timeout 5 (thread-dead-evt initiator))))
+    (check! (format "startup abort (~a): injected failure observed" phase)
+            (and (string? failure)
+                 (string-contains? failure (format "test: abort after ~a request" phase))))
+    (check! (format "startup abort (~a): returns within normal startup budget" phase)
+            (< (- (current-inexact-milliseconds) started) 18000))
+    ;; Environment completion can occur inline during submission or later
+    ;; through the message pump. Both must observe the published cancellation.
+    (check! (format "startup abort (~a): real cancelled callback observed" phase)
+            (wait-until (lambda () (> (list-ref (callback-counts) index) (list-ref before index))) 30))
+    (when (eq? phase 'environment)
+      (check! "startup abort (environment): no controller completion after cancellation"
+              (= (second (callback-counts)) (second before))))
+    (check! (format "startup abort (~a): native ownership retired" phase)
+            (wait-until (lambda ()
+                          (and (zero? (windows-completion-count))
+                               (<= (windows-options-count) options-baseline)
+                               (= (windows-handler-count) events-baseline)
+                               (<= (windows-apartment-activity-count) activity-baseline)))
+                        30))
+    (check! (format "startup abort (~a): no application close callback" phase)
+            (zero? close-calls)))
+  ;; A fresh open after both aborted initializations must still work.
+  (define recovery (open-webview "about:blank" #:title "Recovered startup"))
+  (check! "startup abort: fresh window opens" (and (webview? recovery) (not (webview-closed? recovery))))
+  (webview-close recovery))
+
+;; ---- Windows profile appearance: observe the actual page media query ----
+;; Do not modify a caller-configured shared profile in the test.
+(when (and (eq? (system-type 'os) 'windows) (not (getenv "GLAZE_WEBVIEW2_DATA_DIR")))
+  (define theme-dir (make-temporary-file "glaze-win-theme-~a" 'directory))
+  (define explicit-themes-supported? #f)
+  (define (with-theme-window proc #:appearance [appearance 'system] #:page [page ""])
+    (define transport (start-native-transport #:api '() #:public-dir theme-dir))
+    (dynamic-wind
+     void
+     (lambda ()
+       (define w
+         (open-webview (string-append (native-app-origin) page)
+                       #:title "Windows appearance"
+                       #:appearance appearance
+                       #:width 400
+                       #:height 300
+                       #:native-transport transport))
+       (dynamic-wind void (lambda () (proc w)) (lambda () (webview-close w))))
+     (lambda () (native-transport-shutdown! transport))))
+  (define (observes-theme? w mode)
+    (wait-until (lambda () (equal? (webview-title w) (format "scheme-~a" mode))) 10))
+  (dynamic-wind
+   void
+   (lambda ()
+     (call-with-output-file
+      (build-path theme-dir "index.html")
+      (lambda (out)
+        (display (string-append "<!doctype html><title>pending</title>"
+                                "<script>const mq=matchMedia('(prefers-color-scheme: dark)');"
+                                "function report(){document.title=mq.matches?'scheme-dark':'scheme-light';}"
+                                "mq.addEventListener('change',report);report();</script>")
+                 out)))
+     (with-theme-window
+      (lambda (a)
+        (with-theme-window
+         (lambda (b)
+           (check! "theme: both media queries loaded"
+                   (wait-until (lambda ()
+                                 (and (member (webview-title a) '("scheme-dark" "scheme-light"))
+                                      (member (webview-title b) '("scheme-dark" "scheme-light"))))))
+           (define system-a (webview-title a))
+           (define light? (webview-set-appearance! a 'light))
+           (define dark? (webview-set-appearance! b 'dark))
+           (set! explicit-themes-supported? (and light? dark?))
+           (log (format "theme: explicit caption requests light=~s dark=~s" light? dark?))
+           ;; Both hosted Windows architectures have demonstrated this
+           ;; capability. An unexpected rejection there is a regression,
+           ;; not permission to silently skip the central theme assertions.
+           (when (equal? (getenv "GITHUB_ACTIONS") "true")
+             (check! "theme: hosted Windows supports explicit schemes" explicit-themes-supported?))
+           (unless explicit-themes-supported?
+             (log "theme: explicit schemes unavailable; startup/shared-profile cases skipped"))
+           (when light?
+             (check! "theme: light observed by first page" (observes-theme? a 'light)))
+           (when dark?
+             (check! "theme: dark observed by second page" (observes-theme? b 'dark)))
+           (when (and light? dark?)
+             (check! "theme: independent profiles retain opposite schemes"
+                     (and (observes-theme? a 'light) (observes-theme? b 'dark)))
+             (check! "theme: live dark switch accepted" (webview-set-appearance! a 'dark))
+             (check! "theme: live media-query change" (observes-theme? a 'dark))
+             (check! "theme: second window remains dark" (observes-theme? b 'dark)))
+           (check! "theme: restore system accepted" (webview-set-appearance! a 'system))
+           (check! "theme: system restores original media query"
+                   (wait-until (lambda () (equal? (webview-title a) system-a)) 10))
+           (webview-close a)
+           (when dark?
+             (check! "theme: closing first window preserves second scheme"
+                     (and (not (webview-closed? b)) (observes-theme? b 'dark))))))))
+     ;; This document records its FIRST script-visible scheme and never
+     ;; updates its title. A later correction cannot hide a startup error.
+     (call-with-output-file
+      (build-path theme-dir "startup.html")
+      (lambda (out)
+        (display (string-append "<!doctype html><title>pending</title>"
+                                "<script>document.title=matchMedia('(prefers-color-scheme: dark)').matches"
+                                "?'scheme-dark':'scheme-light';</script>")
+                 out)))
+     (when explicit-themes-supported?
+       (for ([mode (in-list '(light dark))])
+         (with-theme-window
+          (lambda (w)
+            (check! (format "theme: startup first document observes ~a" mode)
+                    (observes-theme? w mode)))
+          #:appearance mode
+          #:page "startup.html"))
+       ;; An explicitly configured data directory is treated as shared,
+       ;; even if only one window currently uses it. Isolate this test
+       ;; from the user's environment and never touch their real profile.
+       (define profile-dir (make-temporary-file "glaze-shared-profile-~a" 'directory))
+       (define test-env (environment-variables-copy (current-environment-variables)))
+       (environment-variables-set! test-env
+                                   #"GLAZE_WEBVIEW2_DATA_DIR"
+                                   (string->bytes/utf-8 (path->string profile-dir)))
+       (dynamic-wind
+        void
+        (lambda ()
+          (parameterize ([current-environment-variables test-env])
+            (with-theme-window
+             (lambda (w)
+               (define ready?
+                 (wait-until (lambda () (member (webview-title w) '("scheme-dark" "scheme-light")))))
+               (check! "theme: shared-profile page loaded" ready?)
+               (when ready?
+                 (define before (webview-title w))
+                 (define opposite (if (equal? before "scheme-dark") 'light 'dark))
+                 (check! "theme: shared-profile caption request accepted"
+                         (webview-set-appearance! w opposite))
+                 ;; Give the browser a chance to deliver a media-query
+                 ;; change. The isolated-profile path would change it.
+                 (define changed? (observes-theme? w opposite))
+                 (check! "theme: shared-profile page scheme not changed"
+                         (and (not changed?) (equal? (webview-title w) before)))
+                 (check! "theme: shared-profile system request accepted"
+                         (webview-set-appearance! w 'system)))))))
+        (lambda ()
+          ;; Evergreen can retain files briefly after controller Close.
+          ;; Cleanup failure is diagnostic, not proof of a theme failure.
+          (with-handlers ([exn:fail:filesystem?
+                           (lambda (e) (log (format "theme: profile cleanup deferred: ~a" (exn-message e))))])
+            (delete-directory/files profile-dir))))))
+   (lambda () (delete-directory/files theme-dir))))
 
 ;; ---- native CSP enforcement (all desktop hosts) ----
 ;; An external same-origin script must execute and report whether the

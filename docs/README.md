@@ -14,6 +14,7 @@ This directory has one owner for each durable decision. New documents must link 
 
 - [Getting started](getting-started.md) / [简体中文](getting-started.zh-CN.md): canonical install, scaffold, typed route, schema, native verification, and build tutorial.
 - [Agent-native workflow](agent-native.md): project inspection, diagnosis, editing, and native-window verification.
+- [Windows page appearance](windows-page-appearance.md): profile isolation, compatibility, and native acceptance.
 - [GUI-first contract](gui-first.md): why application startup requires a native WebView and never falls back to a browser tab.
 - [CI contract](ci.md) / [简体中文](ci.zh-CN.md): the minimum gates an application must prove on each platform, runner requirements, and the evidence to record.
 - [Diagnostics](diagnostics.md): symptom-to-cause troubleshooting for startup, schema, verification, packaging and update failures.
