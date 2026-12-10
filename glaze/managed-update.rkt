@@ -16,12 +16,20 @@
 
 (struct operation (cancel done worker) #:mutable)
 (struct managed-updater
-        (config url installer destination ca lock snapshot candidate active)
+        (config url installer destination ca limits lock snapshot candidate active)
   #:mutable)
+
+(struct transfer-limits (manifest-bytes connect check-stall check-total download-stall download-total))
 
 (define (make-managed-updater config url destination
                               #:installer [installer #f]
-                              #:trusted-ca-file [ca #f])
+                              #:trusted-ca-file [ca #f]
+                              #:maximum-manifest-bytes [manifest-bytes (* 1024 1024)]
+                              #:connect-timeout-seconds [connect 10]
+                              #:check-stall-timeout-seconds [check-stall 10]
+                              #:check-total-timeout-seconds [check-total 30]
+                              #:download-stall-timeout-seconds [download-stall 60]
+                              #:download-total-timeout-seconds [download-total 1800])
   (unless (updater-config? config)
     (raise-argument-error 'make-managed-updater "updater-config?" config))
   (unless (and (string? url) (regexp-match? #rx"^https://" url))
@@ -32,11 +40,17 @@
     (raise-argument-error 'make-managed-updater "(or/c #f symbol?)" installer))
   (unless (or (not ca) (path-string? ca))
     (raise-argument-error 'make-managed-updater "(or/c #f path-string?)" ca))
+  (unless (exact-positive-integer? manifest-bytes)
+    (raise-argument-error 'make-managed-updater "exact-positive-integer?" manifest-bytes))
+  (for ([seconds (in-list (list connect check-stall check-total download-stall download-total))])
+    (unless (and (real? seconds) (< 0 seconds +inf.0))
+      (raise-argument-error 'make-managed-updater "finite positive real?" seconds)))
   (managed-updater config
                    (string->immutable-string url)
                    installer
                    (path->complete-path destination)
                    (and ca (path->complete-path ca))
+                   (transfer-limits manifest-bytes connect check-stall check-total download-stall download-total)
                    (make-semaphore 1)
                    (hasheq 'phase "idle"
                            'percent 0
@@ -136,10 +150,15 @@
    (lambda () #f)
    (lambda (op _)
      (define config (managed-updater-config u))
+     (define limits (managed-updater-limits u))
      (define manifest
        ((current-fetch) (managed-updater-url u)
                         (updater-config-public-key config)
                         #:key-id (updater-config-expected-key-id config)
+                        #:maximum-bytes (transfer-limits-manifest-bytes limits)
+                        #:connect-timeout-seconds (transfer-limits-connect limits)
+                        #:stall-timeout-seconds (transfer-limits-check-stall limits)
+                        #:total-timeout-seconds (transfer-limits-check-total limits)
                         #:cancel-evt (semaphore-peek-evt (operation-cancel op))
                         #:trusted-ca-file (managed-updater-ca u)))
      (define candidate (select-update config manifest #:installer (managed-updater-installer u)))
@@ -159,11 +178,15 @@
          (error 'managed-updater-start-download! "no authenticated update candidate")))
    (lambda (op candidate)
      (define size (update-artifact-size (update-candidate-artifact candidate)))
+     (define limits (managed-updater-limits u))
      (define path
        ((current-download) (managed-updater-config u)
                            candidate
                            (managed-updater-destination u)
                            #:trusted-ca-file (managed-updater-ca u)
+                           #:connect-timeout-seconds (transfer-limits-connect limits)
+                           #:stall-timeout-seconds (transfer-limits-download-stall limits)
+                           #:total-timeout-seconds (transfer-limits-download-total limits)
                            #:cancel-evt (semaphore-peek-evt (operation-cancel op))
                            #:progress
                            (lambda (n)
