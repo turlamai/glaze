@@ -43,7 +43,8 @@ origins.
 | Limit | Default |
 | --- | --- |
 | Manifest fetch | 1 MiB (`fetch-update-manifest #:maximum-bytes`) |
-| Manifest redirects | 10, HTTPS-only |
+| Manifest redirects | 10, HTTPS-only, no URL userinfo |
+| Manifest transfer deadlines | 10 s connection, 10 s stall, 30 s total |
 | Artifact download | `updater-config-maximum-download-bytes`, required per application |
 | Artifact size | Must equal the signed `size`; checked before hashing |
 | Artifact digest | SHA-256 must equal the signed value |
