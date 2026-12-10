@@ -470,14 +470,15 @@
 ;; Retain the historical integrity diagnostics without matching Waybill's
 ;; human-readable messages. Other transfer failures retain structured reasons.
 (define (with-update-integrity-errors thunk)
-  (with-handlers ([exn:fail:waybill:transfer?
-                   (lambda (e)
-                     (case (exn:fail:waybill:transfer-reason e)
-                       [(size-mismatch)
-                        (error 'verify-update-artifact! "download size does not match signed manifest")]
-                       [(digest-mismatch)
-                        (error 'verify-update-artifact! "download SHA-256 does not match signed manifest")]
-                       [else (raise e)]))])
+  (with-handlers
+      ([exn:fail:waybill:transfer?
+        (lambda (e)
+          (case (exn:fail:waybill:transfer-reason e)
+            [(size-mismatch)
+             (error 'verify-update-artifact! "download size does not match signed manifest")]
+            [(digest-mismatch)
+             (error 'verify-update-artifact! "download SHA-256 does not match signed manifest")]
+            [else (raise e)]))])
     (thunk)))
 
 (define (verify-artifact-signature! artifact path public-key)
