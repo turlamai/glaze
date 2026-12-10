@@ -1361,12 +1361,27 @@ selection by platform and architecture.
 
 @defproc[(download-update [config updater-config?]
                           [candidate update-candidate?]
-                          [destination path-string?])
-         path?]{
-Downloads to a partial file over HTTPS, enforces the configured maximum and
-signed artifact size, verifies SHA-256 plus the optional artifact signature,
-then atomically renames the verified file into place. Redirects are followed
-for at most ten hops, and every target must remain HTTPS.
+                          [destination path-string?]
+                          [#:progress progress procedure? void]
+                          [#:cancel-evt cancel-evt (or/c #f evt?) #f]
+                          [#:connect-timeout-seconds connect real? 10]
+                          [#:stall-timeout-seconds stall real? 60]
+                          [#:total-timeout-seconds total (or/c #f real?) 1800]
+                          [#:trusted-ca-file trusted-ca-file (or/c #f path-string?) #f])
+         path-string?]{
+Delegates HTTPS transfer and staged artifact verification to Waybill. Enforces
+the configured maximum and signed size, verifies SHA-256 plus the optional
+artifact signature, then publishes the verified file. Redirects remain HTTPS
+and certificate and hostname verification are mandatory. The optional CA file
+replaces default trust roots for this download only.
+
+The progress procedure receives cumulative bytes (including zero and the
+final size) on a transfer worker thread. It must return promptly; byte progress
+does not indicate signature verification or installation success. Use a
+persistent ready event (such as a semaphore-peek event) for cancellation.
+Connection and stall deadlines must be finite positive seconds; the total
+deadline may also be disabled with @racket[#f]. Cancellation observed before
+publication prevents replacement of the destination.
 }
 
 @defproc[(make-install-plan [candidate update-candidate?]

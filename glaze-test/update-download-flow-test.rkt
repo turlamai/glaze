@@ -192,15 +192,49 @@
      (check-true (update-candidate? candidate) "the HTTPS manifest selects N+1")
 
      (define downloaded (build-path work "downloaded.tar.gz"))
-     (check-equal? (download-update config candidate downloaded) downloaded)
+     (define progress '())
+     (check-equal? (download-update config
+                                    candidate
+                                    downloaded
+                                    #:trusted-ca-file ca-pem
+                                    #:progress (lambda (n) (set! progress (cons n progress))))
+                   downloaded)
      (check-equal? (file-size downloaded) (file-size archive))
+     (check-equal? (car progress) (file-size archive))
+     (check-equal? (car (reverse progress)) 0)
+
+     ;; Cancel while transferring; retain the previously verified destination.
+     (define cancel (make-semaphore 0))
+     (define original (file->bytes downloaded))
+     (check-exn #rx"cancelled"
+                (lambda ()
+                  (download-update config
+                                   candidate
+                                   downloaded
+                                   #:trusted-ca-file ca-pem
+                                   #:cancel-evt (semaphore-peek-evt cancel)
+                                   #:progress (lambda (_) (semaphore-post cancel)))))
+     (check-equal? (file->bytes downloaded) original)
+     (check-exn #rx"progress failed"
+                (lambda ()
+                  (download-update config
+                                   candidate
+                                   downloaded
+                                   #:trusted-ca-file ca-pem
+                                   #:progress (lambda (_) (error 'test "progress failed")))))
+     (check-equal? (file->bytes downloaded) original)
+     (check-false (for/or ([entry (in-list (directory-list work))])
+                    (regexp-match? #rx"^waybill-download-" (path->string entry))))
 
      ;; Corrupting the served bytes must fail the digest check.
      (define bytes (file->bytes archive))
      (bytes-set! bytes 10 (bitwise-xor 255 (bytes-ref bytes 10)))
      (call-with-output-file archive (lambda (out) (write-bytes bytes out)) #:exists 'truncate/replace)
-     (check-exn #rx"download SHA-256 does not match"
-                (lambda () (download-update config candidate (build-path work "bad.tar.gz"))))
+     (check-exn
+      #rx"download SHA-256 does not match"
+      (lambda ()
+        (download-update config candidate (build-path work "bad.tar.gz") #:trusted-ca-file ca-pem)))
+     (check-false (file-exists? (build-path work "bad.tar.gz")))
 
      ;; Install the verified copy (download-update verified it).
      (define extract (build-path work "extract"))
