@@ -21,12 +21,6 @@ runs:
         version: ${{ inputs.racket-version }}
         architecture: ${{ inputs.racket-architecture }}
 
-    # Qualify the immutable Waybill 0.3.0 release candidate while the
-    # Racket catalog catches up. Remove this pin after clean catalog acceptance.
-    - name: Install Waybill transfer baseline
-      shell: bash
-      run: raco pkg install --auto --no-docs --name waybill "https://github.com/turlamai/waybill.git#bcbf101a986ca10a26145341d7f5152072122ed2"
-
     - name: Install Glaze package
       shell: bash
       run: raco pkg install --auto --no-docs --link "$GITHUB_WORKSPACE"
