@@ -24,6 +24,13 @@
 (check-true (channel-accepts-version? 'dev "1.0.0-1i"))
 (check-exn exn:fail:contract? (lambda () (channel-accepts-version? 'dev "1.0")))
 
+;; Reject insecure or ambiguous endpoints before opening a connection.
+(for ([url (in-list '("http://example.invalid/feed"
+                      "https://user@example.invalid/feed"
+                      "https:///feed"
+                      "relative/feed"))])
+  (check-exn exn:fail:contract? (lambda () (fetch-update-manifest url #f))))
+
 (define work (make-temporary-file "glaze-update-~a" 'directory))
 (define artifact-file (build-path work "app.bin"))
 (define target-file (build-path work "installed.bin"))
@@ -84,6 +91,11 @@
    (define wrong-arch (struct-copy update-artifact artifact [architecture 'arm64]))
    (define multi
      (struct-copy update-manifest manifest [artifacts (list portable wrong-arch artifact)]))
+   (define multi-roundtrip
+     (payload-bytes->update-manifest (update-manifest->payload-bytes multi)))
+   (check-equal? multi-roundtrip multi)
+   (check-equal? (update-candidate-artifact (select-update config multi-roundtrip #:installer 'msi))
+                 artifact)
    (check-equal? (update-candidate-artifact (select-update config multi)) portable)
    (check-equal? (update-candidate-artifact (select-update config multi #:installer 'msi)) artifact)
    (check-equal? (update-candidate-artifact (select-update config multi #:installer 'zip)) portable)
