@@ -121,3 +121,47 @@
     (managed-updater-start-check! u)
     (check-true (managed-updater-wait u 5))
     (check-equal? (phase u) "available")))
+
+(test-case "download cancellation uses the real transfer event and allows retry"
+  (define u (controller))
+  (define entered (make-semaphore 0))
+  (parameterize
+      ([current-fetch fetch-fixture]
+       [current-download
+        (lambda (cfg candidate path #:trusted-ca-file ca #:cancel-evt cancel #:progress progress)
+          (progress 25)
+          (semaphore-post entered)
+          (sync cancel)
+          ;; Waybill sees an already-ready cancellation event before connecting
+          ;; to the invalid test URL. No network or filesystem writes needed.
+          (download-update cfg candidate path
+                           #:trusted-ca-file ca #:cancel-evt cancel #:progress progress))])
+    (managed-updater-start-check! u)
+    (check-true (managed-updater-wait u 5))
+    (check-equal? (phase u) "available")
+    (managed-updater-start-download! u)
+    (check-not-false (sync/timeout 5 entered))
+    (check-true (managed-updater-cancel! u))
+    (check-true (managed-updater-wait u 5))
+    (check-equal? (phase u) "cancelled")
+    (check-false (hash-ref (managed-updater-state u) 'downloadedPath))
+    (check-false (hash-ref (managed-updater-state u) 'error)))
+  (parameterize
+      ([current-download
+        (lambda (cfg candidate path #:trusted-ca-file ca #:cancel-evt cancel #:progress progress)
+          (check-false (sync/timeout 0 cancel))
+          (error 'fixture "download failed"))])
+    (managed-updater-start-download! u)
+    (check-true (managed-updater-wait u 5))
+    (check-equal? (phase u) "error")
+    (check-equal? (hash-ref (managed-updater-state u) 'error) "update-failed"))
+  (parameterize
+      ([current-download
+        (lambda (cfg candidate path #:trusted-ca-file ca #:cancel-evt cancel #:progress progress)
+          (check-false (sync/timeout 0 cancel))
+          (progress 100)
+          path)])
+    (managed-updater-start-download! u)
+    (check-true (managed-updater-wait u 5))
+    (check-equal? (phase u) "downloaded")
+    (check-equal? (hash-ref (managed-updater-state u) 'percent) 100)))
