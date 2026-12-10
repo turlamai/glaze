@@ -27,6 +27,23 @@ and a caller-owned destination path (resolved once at construction). Optional
 configuration, pinned key and destination under trusted backend ownership.
 Never accept these values directly from a web page or remote command.
 
+Transfer limits are fixed per controller, validated at construction, and
+forwarded to the existing transport without a second watchdog:
+
+| Keyword | Default |
+| --- | --- |
+| `#:maximum-manifest-bytes` | 1 MiB |
+| `#:connect-timeout-seconds` | 10 s (both operations) |
+| `#:check-stall-timeout-seconds` | 10 s |
+| `#:check-total-timeout-seconds` | 30 s |
+| `#:download-stall-timeout-seconds` | 60 s |
+| `#:download-total-timeout-seconds` | 1800 s |
+
+All deadlines must be finite positive real numbers; the manifest size limit
+must be an exact positive integer. Transfer deadlines do not interrupt
+synchronous signature verification. The timeout of `managed-updater-wait`
+only bounds the caller's wait and does not cancel the worker.
+
 | Procedure | Contract |
 | --- | --- |
 | `managed-updater?` | Recognize a controller. |
