@@ -193,12 +193,10 @@
                                          public-key
                                          #:key-id "wrong-key"
                                          #:trusted-ca-file ca-pem)))
-     (check-exn #rx"byte limit"
-                (lambda ()
-                  (fetch-update-manifest manifest-url
-                                         public-key
-                                         #:maximum-bytes 1
-                                         #:trusted-ca-file ca-pem)))
+     (check-exn
+      #rx"byte limit"
+      (lambda ()
+        (fetch-update-manifest manifest-url public-key #:maximum-bytes 1 #:trusted-ca-file ca-pem)))
      (define manifest-cancel (make-semaphore 1))
      (check-exn #rx"cancelled"
                 (lambda ()
