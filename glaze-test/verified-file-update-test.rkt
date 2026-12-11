@@ -17,27 +17,53 @@
    (define private-key (build-path work "private.pem"))
    (define public-key (build-path work "public.pem"))
    (define (write! path data)
-     (call-with-output-file path (lambda (out) (write-bytes data out))
-                            #:exists 'truncate/replace #:mode 'binary))
+     (call-with-output-file path
+                            (lambda (out) (write-bytes data out))
+                            #:exists 'truncate/replace
+                            #:mode 'binary))
    (write! source #"new")
    (write! target #"old")
    (define config
-     (updater-config "dev.glaze.test" "1.0.0" 'stable 'linux 'x64 public-key
-                     "release" 0 1024))
+     (updater-config "dev.glaze.test" "1.0.0" 'stable 'linux 'x64 public-key "release" 0 1024))
    (define artifact
-     (update-artifact 'linux 'x64 "https://example.invalid/new.bin"
-                      (sha256-file source) 3 'portable '() #f))
+     (update-artifact 'linux
+                      'x64
+                      "https://example.invalid/new.bin"
+                      (sha256-file source)
+                      3
+                      'portable
+                      '()
+                      #f))
    (define manifest
-     (update-manifest "dev.glaze.test" "2.0.0" 2 'stable
-                      "2026-12-10T00:00:00Z" "1.0.0" "1.0.0" #t 100 (list artifact)))
+     (update-manifest "dev.glaze.test"
+                      "2.0.0"
+                      2
+                      'stable
+                      "2026-12-10T00:00:00Z"
+                      "1.0.0"
+                      "1.0.0"
+                      #t
+                      100
+                      (list artifact)))
    (define callbacks '())
-   (define (stop _) (set! callbacks (cons 'stop callbacks)) #t)
-   (define (health _) (set! callbacks (cons 'health callbacks)) #t)
-   (define (restart _) (set! callbacks (cons 'restart callbacks)) #t)
+   (define (stop _)
+     (set! callbacks (cons 'stop callbacks))
+     #t)
+   (define (health _)
+     (set! callbacks (cons 'health callbacks))
+     #t)
+   (define (restart _)
+     (set! callbacks (cons 'restart callbacks))
+     #t)
    (define (apply! envelope #:health [check health] #:restart [start restart])
-     (apply-verified-file-update! config envelope source target
-                                  #:installer 'portable #:stop stop
-                                  #:health-check check #:restart start))
+     (apply-verified-file-update! config
+                                  envelope
+                                  source
+                                  target
+                                  #:installer 'portable
+                                  #:stop stop
+                                  #:health-check check
+                                  #:restart start))
    (check-exn exn:fail? (lambda () (apply! #"not a signed manifest")))
    (check-equal? callbacks '())
    (check-equal? (file->bytes target) #"old")
