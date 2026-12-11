@@ -38,8 +38,10 @@ New routes, commands, records, events, states, and trailing optional parameters
 or record fields are compatible additions. Removal, rename, type change,
 reordering, a newly required field/parameter, removal of a declared error, any
 change to an existing closed enum, or a GLZ1/schema-format change is breaking.
-The repair for a stale gate is either to restore compatibility or explicitly
-review and rewrite the baseline; CI must never update it automatically.
+Before 1.0, intentionally redesign the contract when justified and review
+and rewrite the baseline together with its consumers. After 1.0, preserve
+compatibility within a major version. CI must never update the baseline
+automatically.
 
 <!-- reviewed-layer-classification:begin -->
 
