@@ -94,13 +94,16 @@
 
 ;; ---- parse-release-target -------------------------------------------------
 
-(check-equal? (parse-release-target "windows:x64:msi") '(windows x64 msi))
-(check-equal? (parse-release-target "linux:arm64:appimage") '(linux arm64 appimage))
+(check-equal? (parse-release-target "windows:x64:msi:app") '(windows x64 msi app))
+(check-equal? (parse-release-target "linux:arm64:appimage:app") '(linux arm64 appimage app))
 (check-exn exn:fail? (lambda () (parse-release-target "windows:x64")))
-(check-exn exn:fail? (lambda () (parse-release-target "bsd:x64:msi")))
-(check-exn exn:fail? (lambda () (parse-release-target "windows:x86:msi")))
-(check-exn exn:fail? (lambda () (parse-release-target "windows:x64:bogus")))
-(check-exn exn:fail? (lambda () (parse-release-target "windows:x64:msi:app")))
+(check-exn exn:fail? (lambda () (parse-release-target "bsd:x64:msi:app")))
+(check-exn exn:fail? (lambda () (parse-release-target "windows:x86:msi:app")))
+(check-exn exn:fail? (lambda () (parse-release-target "windows:x64:bogus:app")))
+(check-exn exn:fail? (lambda () (parse-release-target "windows:x64:msi")))
+(check-exn exn:fail? (lambda () (parse-release-target "windows:x64:msi:unknown")))
+(check-exn exn:fail? (lambda () (parse-release-target "windows:x64:msi:app:")))
+(check-equal? (parse-release-target "windows:x64:msi:cli") '(windows x64 msi cli))
 
 ;; ---- parse-verify-release-assets-arguments -------------------------------
 
@@ -127,14 +130,14 @@
                                                "--application-id"
                                                "com.example.app"
                                                "--require"
-                                               "windows:x64:msi"
+                                               "windows:x64:msi:app"
                                                "--require"
-                                               "linux:x64:appimage"
+                                               "linux:x64:appimage:app"
                                                "--json")))
 (check-equal? (hash-ref opts2 'key-id) "release-2026")
 (check-equal? (hash-ref opts2 'application-id) "com.example.app")
 (check-true (hash-ref opts2 'json?))
-(check-equal? (hash-ref opts2 'required-targets) '((windows x64 msi) (linux x64 appimage)))
+(check-equal? (hash-ref opts2 'required-targets) '((windows x64 msi app) (linux x64 appimage app)))
 
 (check-exn exn:fail? (lambda () (parse-verify-release-assets-arguments '("m" "d" "k"))))
 (check-exn exn:fail?
@@ -165,6 +168,13 @@
 (check-true (hash-ref (first (hash-ref aligned 'assets)) 'ok))
 (check-equal? (hash-ref (first (hash-ref aligned 'assets)) 'platform) "windows")
 (check-equal? (hash-ref aligned 'required-targets-missing) '())
+(check-equal? (hash-ref (first (hash-ref aligned 'assets)) 'component) "app")
+(define missing-cli
+  (check-release-assets (manifest one) gh-base (facts-for one)
+                        #:required-targets '((windows x64 msi cli))))
+(check-false (hash-ref missing-cli 'ok))
+(check-equal? (hash-ref missing-cli 'required-targets-missing) '("windows:x64:msi:cli"))
+
 
 ;; ---- check-release-assets: base URL and tag ------------------------------
 
@@ -238,12 +248,12 @@
                                             gh-base
                                             multi-facts
                                             #:required-targets
-                                            '((windows x64 msi) (linux x64 appimage)))
+                                            '((windows x64 msi app) (linux x64 appimage app)))
                       'ok))
 (define missing-target
-  (check-release-assets (manifest multi) gh-base multi-facts #:required-targets '((macos arm64 dmg))))
+  (check-release-assets (manifest multi) gh-base multi-facts #:required-targets '((macos arm64 dmg app))))
 (check-false (hash-ref missing-target 'ok))
-(check-equal? (hash-ref missing-target 'required-targets-missing) '("macos:arm64:dmg"))
+(check-equal? (hash-ref missing-target 'required-targets-missing) '("macos:arm64:dmg:app"))
 
 ;; ---- end-to-end CLI shell (OpenSSL-gated) --------------------------------
 
@@ -303,8 +313,8 @@
                                                                    "release-2026")
                                                              extra))))
                   (check-equal? (invoke "--json") 0)
-                  (check-equal? (invoke "--require" "windows:x64:msi") 0)
-                  (check-equal? (invoke "--require" "macos:arm64:dmg") 1)
+                  (check-equal? (invoke "--require" "windows:x64:msi:app") 0)
+                  (check-equal? (invoke "--require" "macos:arm64:dmg:app") 1)
                   (call-with-output-file asset-path
                                          (lambda (out) (write-bytes #"tampered" out))
                                          #:exists 'truncate/replace
