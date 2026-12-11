@@ -37,7 +37,7 @@
                   #:sha256 [sha256 hex-a]
                   #:size [size 100]
                   #:base [base gh-base])
-  (update-artifact platform arch (string-append base "/" name) sha256 size installer '() #f))
+  (update-artifact platform arch (string-append base "/" name) sha256 size installer '() #f 'app))
 
 (define (manifest artifacts #:version [version "1.2.0"] #:app-id [app-id "com.example.app"])
   (update-manifest app-id version 1 'stable "2026-01-01T00:00:00Z" "1.0.0" #f #t 100 artifacts))
@@ -274,7 +274,7 @@
                                      (file-size asset-path)
                                      'msi
                                      '()
-                                     #f))
+                                     #f 'app))
                   (define signed-manifest
                     (update-manifest "com.example.app"
                                      "1.2.0"
