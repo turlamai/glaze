@@ -16,6 +16,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Artifact transfers report cumulative progress and publish only verified
   bytes. Keep Glaze's existing schema-1 signature and key-ID checks.
 
+- Add experimental `glaze/managed-update`: single-operation asynchronous
+  signed update checks and downloads, immutable status, scoped cancellation,
+  configurable transfer limits and bounded waiting.
+- Add experimental `glaze/update-transaction` for explicitly authorized,
+  authenticated unmanaged single-file updates through Waybill. Reject
+  rollback-disallowed feeds; keep restart failure distinct from precommit
+  rollback. Native installer and directory migration remain separate gates.
+- Raise the Waybill dependency floor to the catalog-qualified 0.4.2
+  maintenance release. Its transfer and installation security fixes are
+  inherited rather than copied into Glaze.
+- Run the real HackDigest packaged consumer canary for runtime, build and
+  dependency changes in main-targeted PRs, not just workflow edits.
+
 ### Fixed
 
 - Windows WebView2: retain owned COM interfaces explicitly and release them
