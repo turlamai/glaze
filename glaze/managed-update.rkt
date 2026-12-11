@@ -25,7 +25,7 @@
                               url
                               destination
                               #:installer [installer #f]
-                              #:component [component #f]
+                              #:component [component 'app]
                               #:trusted-ca-file [ca #f]
                               #:maximum-manifest-bytes [manifest-bytes (* 1024 1024)]
                               #:connect-timeout-seconds [connect 10]
@@ -41,8 +41,8 @@
     (raise-argument-error 'make-managed-updater "path-string?" destination))
   (unless (or (not installer) (symbol? installer))
     (raise-argument-error 'make-managed-updater "(or/c #f symbol?)" installer))
-  (unless (or (not component) (memq component '(app cli tool)))
-    (raise-argument-error 'make-managed-updater "(or/c #f 'app 'cli 'tool)" component))
+  (unless (memq component '(app cli tool))
+    (raise-argument-error 'make-managed-updater "(or/c 'app 'cli 'tool)" component))
   (unless (or (not ca) (path-string? ca))
     (raise-argument-error 'make-managed-updater "(or/c #f path-string?)" ca))
   (unless (exact-positive-integer? manifest-bytes)
