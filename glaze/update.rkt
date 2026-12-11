@@ -54,18 +54,11 @@
 
 (define update-manifest-schema-version 1)
 
-(struct update-artifact (platform architecture url sha256 size installer arguments signature)
+(struct update-artifact (platform architecture url sha256 size installer arguments signature component)
   #:transparent)
-;; Keep the published eight-field constructor and predicate compatible.
-;; Component-tagged schema-1 feeds use a private subtype, so the selector
-;; can distinguish the signed component without changing the public exports.
-(struct component-artifact update-artifact (component) #:transparent)
-
-(define (artifact-component artifact)
-  (and (component-artifact? artifact) (component-artifact-component artifact)))
 
 (define (component? value)
-  (or (not value) (memq value '(app cli tool))))
+  (and (memq value '(app cli tool)) #t))
 
 (struct update-manifest
         (application-id version
@@ -153,8 +146,7 @@
   value)
 
 (define (artifact->jsexpr artifact)
-  (define base
-    (hasheq 'platform
+  (hasheq 'platform
           (symbol->string (update-artifact-platform artifact))
           'architecture
           (symbol->string (update-artifact-architecture artifact))
@@ -169,10 +161,9 @@
           'arguments
           (update-artifact-arguments artifact)
           'signature
-          (or (update-artifact-signature artifact) 'null)))
-  (if (artifact-component artifact)
-      (hash-set base 'component (symbol->string (artifact-component artifact)))
-      base))
+          (or (update-artifact-signature artifact) 'null)
+          'component
+          (symbol->string (update-artifact-component artifact))))
 
 (define (update-manifest->payload-bytes manifest)
   (unless (update-manifest? manifest)
@@ -221,8 +212,7 @@
                            "artifact signature must be null or base64 text"
                            "value"
                            signature))
-  (define fields
-    (list (string->symbol (required value 'platform string? "string"))
+  (update-artifact (string->symbol (required value 'platform string? "string"))
                    (string->symbol (required value 'architecture string? "string"))
                    (required value
                              'url
@@ -236,22 +226,11 @@
                              'arguments
                              (lambda (candidate) (and (list? candidate) (andmap string? candidate)))
                              "array of strings")
-                   (and (not (eq? signature 'null)) signature)))
-  (define raw-component (hash-ref value 'component 'null))
-  (define component
-    (cond
-      [(eq? raw-component 'null) #f]
-      [(and (string? raw-component)
-            (memq (string->symbol raw-component) '(app cli tool)))
-       (string->symbol raw-component)]
-      [else
-       (raise-arguments-error 'payload-bytes->update-manifest
-                              "unsupported artifact component"
-                              "component" raw-component)]))
-  (if component
-      (apply component-artifact (append fields (list component)))
-      (apply update-artifact fields)))
-
+                   (and (not (eq? signature 'null)) signature)
+                   (string->symbol
+                    (required value 'component
+                              (lambda (v) (and (string? v) (component? (string->symbol v))))
+                              "app, cli, or tool"))))
 (define (payload-bytes->update-manifest payload)
   (define value
     (with-handlers ([exn:fail? (lambda (error)
@@ -290,6 +269,16 @@
                            "previous_version must be null or SemVer"
                            "value"
                            previous))
+  (define artifacts (map jsexpr->artifact (required value 'artifacts list? "array")))
+  (define duplicate
+    (check-duplicates artifacts
+                      #:key (lambda (a)
+                              (list (update-artifact-platform a)
+                                    (update-artifact-architecture a)
+                                    (update-artifact-installer a)
+                                    (update-artifact-component a)))))
+  (when duplicate
+    (error 'payload-bytes->update-manifest "duplicate artifact identity"))
   (update-manifest
    (required value
              'application_id
@@ -312,7 +301,7 @@
              'rollout
              (lambda (candidate) (and (exact-integer? candidate) (<= 0 candidate 100)))
              "integer from 0 through 100")
-   (map jsexpr->artifact (required value 'artifacts list? "array"))))
+   artifacts))
 
 (define (bytes->base64-string value)
   (bytes->string/utf-8 (base64-encode value #"")))
@@ -412,7 +401,7 @@
   ;; Glaze's exact-payload Ed25519 verification before decoding metadata.
   (verify-signed-update-manifest (open-input-bytes bytes) public-key #:key-id key-id))
 
-(define (select-update config manifest #:installer [installer #f] #:component [component #f])
+(define (select-update config manifest #:installer [installer #f] #:component [component 'app])
   (unless (updater-config? config)
     (raise-argument-error 'select-update "updater-config?" config))
   (unless (update-manifest? manifest)
@@ -420,7 +409,7 @@
   (unless (or (not installer) (symbol? installer))
     (raise-argument-error 'select-update "(or/c #f symbol?)" installer))
   (unless (component? component)
-    (raise-argument-error 'select-update "(or/c #f 'app 'cli 'tool)" component))
+    (raise-argument-error 'select-update "(or/c 'app 'cli 'tool)" component))
   (cond
     [(not (string=? (updater-config-application-id config) (update-manifest-application-id manifest)))
      (error 'select-update "update manifest application identity mismatch")]
@@ -435,7 +424,7 @@
                    (and (eq? (update-artifact-platform item) (updater-config-platform config))
                         (eq? (update-artifact-architecture item) (updater-config-architecture config))
                         (or (not installer) (eq? (update-artifact-installer item) installer))
-                        (eq? (artifact-component item) component)))
+                        (eq? (update-artifact-component item) component)))
          item))
      (and artifact (update-candidate manifest artifact))]))
 
