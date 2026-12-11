@@ -247,7 +247,9 @@
      ;; real signed metadata, real TLS, real artifact publication.
      (define managed-path (build-path work "managed.tar.gz"))
      (define updater
-       (make-managed-updater config manifest-url managed-path
+       (make-managed-updater config
+                             manifest-url
+                             managed-path
                              #:installer 'tar.gz
                              #:trusted-ca-file ca-pem))
      (managed-updater-start-check! updater)
