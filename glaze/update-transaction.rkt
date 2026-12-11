@@ -12,6 +12,7 @@
                                      source
                                      destination
                                      #:installer installer
+                                     #:component [component #f]
                                      #:stop stop
                                      #:health-check health-check
                                      #:restart restart
@@ -36,7 +37,7 @@
     (verify-signed-update-manifest (open-input-bytes signed-envelope)
                                    key
                                    #:key-id (updater-config-expected-key-id config)))
-  (define candidate (select-update config manifest #:installer installer))
+  (define candidate (select-update config manifest #:installer installer #:component component))
   (unless candidate
     (error 'apply-verified-file-update! "no eligible authenticated update"))
   ;; Waybill always restores the previous version on a failed precommit
