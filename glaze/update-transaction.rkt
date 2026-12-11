@@ -7,7 +7,10 @@
 
 (provide apply-verified-file-update!)
 
-(define (apply-verified-file-update! config signed-envelope source destination
+(define (apply-verified-file-update! config
+                                     signed-envelope
+                                     source
+                                     destination
                                      #:installer installer
                                      #:stop stop
                                      #:health-check health-check
@@ -20,10 +23,14 @@
   (unless (exact-positive-integer? maximum)
     (raise-argument-error 'apply-verified-file-update! "exact-positive-integer?" maximum))
   (unless (and (bytes? signed-envelope) (<= (bytes-length signed-envelope) maximum))
-    (raise-argument-error 'apply-verified-file-update! "signed envelope bytes within configured limit" signed-envelope))
+    (raise-argument-error 'apply-verified-file-update!
+                          "signed envelope bytes within configured limit"
+                          signed-envelope))
   (for ([callback (in-list (list stop health-check restart))])
     (unless (and (procedure? callback) (procedure-arity-includes? callback 1))
-      (raise-argument-error 'apply-verified-file-update! "procedure accepting one path argument" callback)))
+      (raise-argument-error 'apply-verified-file-update!
+                            "procedure accepting one path argument"
+                            callback)))
   (define key (updater-config-public-key config))
   (define manifest
     (verify-signed-update-manifest (open-input-bytes signed-envelope)
@@ -45,11 +52,11 @@
   ;; Reject corrupt input before stopping the application. Verify again on
   ;; Waybill's staged copy, and on the installed file before health approval.
   (verify! source)
-  (apply-file-update! source destination
+  (apply-file-update! source
+                      destination
                       #:stop stop
                       #:check verify!
                       #:health-check (lambda (installed)
                                        (verify! installed)
-                                       (and (eq? #t (health-check installed))
-                                            (verify! installed)))
+                                       (and (eq? #t (health-check installed)) (verify! installed)))
                       #:restart restart))
