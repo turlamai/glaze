@@ -1360,13 +1360,17 @@ subsequent synchronous signature verification.
 
 @defproc[(select-update [config updater-config?]
                         [manifest update-manifest?]
-                        [#:installer installer (or/c #f symbol?) #f])
+                        [#:installer installer (or/c #f symbol?) #f]
+                        [#:component component (or/c #f 'app 'cli 'tool) #f])
          (or/c #f update-candidate?)]{
 Checks application identity, channel, exact SemVer precedence, minimum version,
 rollout bucket, platform, and architecture. When @racket[installer] is not
 @racket[#f], the signed artifact's installer symbol must also match exactly;
-no matching artifact returns @racket[#f]. The default preserves first-match
-selection by platform and architecture.
+no matching artifact returns @racket[#f]. The component must match exactly;
+@racket[#f] selects only untagged legacy artifacts, and @racket['app],
+@racket['cli], or @racket['tool] select that signed component. No fallback
+between components occurs. For component-less feeds, the default preserves
+first-match selection by platform and architecture.
 }
 
 @defproc[(download-update [config updater-config?]
