@@ -1,19 +1,19 @@
 # Glaze API stability
 
-Glaze is pre-1.0, but public growth is deliberate rather than accidental. The API has four stability tiers.
+Glaze is pre-1.0. The first stable compatibility commitment begins at 1.0. Before that release, optimize the final architecture and API rather than retaining historical constructors, aliases, protocol variants or deprecated shims. Update in-repository callers, tests and documentation together; qualify downstream applications against the new contract. The API has four intended stability tiers.
 
 | Tier | Modules | Rule before 1.0 | Rule after 1.0 |
 |---|---|---|---|
-| Stable facade | `glaze/core` | Compatible additions only; breaking changes require an announced migration | SemVer compatibility promise |
-| Reviewed layers | `glaze/window`, `glaze/services`, `glaze/distribution`, `glaze/devtools`, `glaze/now-playing`, `glaze/power` | May be narrowed once during 1.0 curation, with deprecation and migration notes | SemVer compatibility promise |
-| Legacy facade | `glaze` | No new exports; existing applications remain supported through the 1.0 migration window | Compatibility shim, then removal only in a major release |
+| Stable facade | `glaze/core` | May be redesigned before the 1.0 freeze | SemVer compatibility promise |
+| Reviewed layers | `glaze/window`, `glaze/services`, `glaze/distribution`, `glaze/devtools`, `glaze/now-playing`, `glaze/power` | Curate or redesign before the 1.0 freeze | SemVer compatibility promise |
+| Legacy facade | `glaze` | Remove or replace before the 1.0 freeze when redundant | No legacy shim commitment |
 | Unstable | `glaze/experimental` and explicitly documented internals | May change in any release | No stability promise |
 
 `glaze-test/public-api-test.rkt` records every phase-0 variable and syntax export from the stable facade and reviewed layers. A change to those lists is a release decision, not routine test repair. The same commit must:
 
 1. explain the user-visible reason in `CHANGELOG.md`;
 2. update the relevant Scribble and Markdown documentation;
-3. add a migration note for a rename, move, semantic change, or removal; and
+3. update callers and document the new canonical contract, without preserving obsolete interfaces; and
 4. pass the full suite on the minimum and current supported Racket versions.
 
 The export snapshot prevents accidental widening, but it does not convert low-level names already exposed by a pre-1.0 aggregation module into good permanent API. The 1.0 curation gate will explicitly classify each reviewed-layer export as stable, relocated to a narrower expert module, or internalized behind `glaze/private`.
@@ -274,7 +274,7 @@ platforms degrade to an inert stub, never a startup failure.
 | `now-playing-set-command-handler!` | stable | |
 | `now-playing-supported?` | stable | |
 
-### `glaze/distribution` — 99 exports
+### `glaze/distribution` — 100 exports
 
 | Export | Tier | Disposition |
 |---|---|---|
@@ -333,6 +333,7 @@ platforms degrade to an inert stub, never a startup failure.
 | `update-artifact` | stable | |
 | `update-artifact-architecture` | stable | |
 | `update-artifact-arguments` | stable | |
+| `update-artifact-component` | stable | Signed component identity |
 | `update-artifact-installer` | stable | |
 | `update-artifact-platform` | stable | |
 | `update-artifact-sha256` | stable | |
