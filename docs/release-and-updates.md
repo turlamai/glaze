@@ -250,7 +250,9 @@ artifact: `app`, `cli`, or `tool`. The identity is the tuple
 (platform, architecture, installer, component); duplicates are rejected.
 Use `#:component` with `select-update`, `make-managed-updater`, or
 `apply-verified-file-update!` (default `'app`). No fallback between
-components is allowed. The artifact structure includes component directly;
+components is allowed. If the installed format is unspecified and multiple
+artifacts match, selection fails instead of depending on manifest order.
+The artifact structure includes component directly;
 publishers must emit the canonical contract. Missing or null components
 are rejected; no pre-1.0 feed shim is provided.
 
