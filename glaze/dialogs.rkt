@@ -168,6 +168,11 @@
    comdlg32
    (get-ffi-obj "GetSaveFileNameW" comdlg32 (_fun _OPENFILENAMEW-pointer -> _bool) (lambda () #f))))
 
+;; Decode the complete, zero-filled buffer returned by comdlg32.
+;; Keep both single-path and Explorer multi-select NUL separators.
+(define (win-dialog-path-parts file-buffer)
+  (wstr-parts file-buffer))
+
 (define (win-open-dialog! title directory filters multiple? folder? save? default-name)
   (define getter (if save? GetSaveFileNameW GetOpenFileNameW))
   (unless getter
@@ -206,12 +211,9 @@
   (define ok? (getter ofn))
   (and ok?
        (let ()
-         (define used
-           (for/first ([i (in-range 0 (bytes-length file-buffer) 2)]
-                       #:when (and (zero? (bytes-ref file-buffer i))
-                                   (zero? (bytes-ref file-buffer (+ i 1)))))
-             i))
-         (define parts (wstr-parts (subbytes file-buffer 0 (or used (bytes-length file-buffer)))))
+         ;; Keep the NUL terminator(s) in the returned buffer. Truncating
+         ;; at the first NUL both breaks single paths and loses multi-select.
+         (define parts (win-dialog-path-parts file-buffer))
          (cond
            ;; Multi-select (explorer mode): first part = folder, rest = names.
            [(and multiple? (> (length parts) 1))
@@ -584,3 +586,16 @@
                   (bad-parameter "body: too long"))
                 (hasheq 'answer ((dialog-backend-ask! backend) title text)))
               #:permission 'dialog:ask)))
+
+(module+ test
+  (require rackunit)
+  (define (padded payload)
+    (bytes-append payload (make-bytes 32)))
+  (define single "C:\\test\\evidence.json")
+  (check-equal? (win-dialog-path-parts (padded (wstr single))) (list single))
+  (define unicode "C:\\test\\证据.json")
+  (check-equal? (win-dialog-path-parts (padded (wstr unicode))) (list unicode))
+  (check-equal?
+   (win-dialog-path-parts (padded (bytes-append (wstr "C:\\test") (wstr "a.json") (wstr "b.json"))))
+   '("C:\\test" "a.json" "b.json"))
+  (check-equal? (win-dialog-path-parts (make-bytes 32)) '()))
