@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- Preserve signed schema-1 component discriminators and require explicit
+  component selection for tagged app/CLI/tool artifacts. Untagged feeds
+  retain their existing selection behavior. See the release/update guide
+  for the migration requirement.
+
 ### Added
 
 - Select the signed update artifact by installed package format with optional
