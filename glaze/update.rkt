@@ -418,15 +418,18 @@
     [(semver<? (updater-config-current-version config) (update-manifest-minimum-version manifest)) #f]
     [(>= (updater-config-rollout-bucket config) (update-manifest-rollout manifest)) #f]
     [else
-     (define artifact
-       (for/first ([item (in-list (update-manifest-artifacts manifest))]
+     (define matches
+       (for/list ([item (in-list (update-manifest-artifacts manifest))]
                    #:when
                    (and (eq? (update-artifact-platform item) (updater-config-platform config))
                         (eq? (update-artifact-architecture item) (updater-config-architecture config))
                         (or (not installer) (eq? (update-artifact-installer item) installer))
                         (eq? (update-artifact-component item) component)))
          item))
-     (and artifact (update-candidate manifest artifact))]))
+     (cond
+       [(null? matches) #f]
+       [(null? (cdr matches)) (update-candidate manifest (car matches))]
+       [else (error 'select-update "ambiguous artifact selection; specify the installed format")])]))
 
 ;; Retain the historical integrity diagnostics without matching Waybill's
 ;; human-readable messages. Other transfer failures retain structured reasons.
