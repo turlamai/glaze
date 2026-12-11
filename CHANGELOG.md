@@ -7,12 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Security
+### Changed
 
-- Preserve signed schema-1 component discriminators and require explicit
-  component selection for tagged app/CLI/tool artifacts. Untagged feeds
-  retain their existing selection behavior. See the release/update guide
-  for the migration requirement.
+- Require a first-class signed component (`app`, `cli`, or `tool`) on every
+  update artifact. Reject missing components and duplicate artifact identities.
+  Release verification now uses `platform:arch:installer:component` targets.
+  This intentionally replaces the pre-1.0 artifact constructor and feed contract;
+  no compatibility shim is provided.
 
 ### Added
 
@@ -22,6 +23,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   connection, stall and total deadlines, scoped CA trust and cancellation.
   Artifact transfers report cumulative progress and publish only verified
   bytes. Keep Glaze's existing schema-1 signature and key-ID checks.
+
+- Add experimental `glaze/managed-update`: single-operation asynchronous
+  signed update checks and downloads, immutable status, scoped cancellation,
+  configurable transfer limits and bounded waiting.
+- Add experimental `glaze/update-transaction` for explicitly authorized,
+  authenticated unmanaged single-file updates through Waybill. Reject
+  rollback-disallowed feeds; keep restart failure distinct from precommit
+  rollback. Native installer and directory migration remain separate gates.
+- Raise the Waybill dependency floor to the catalog-qualified 0.4.2
+  maintenance release. Its transfer and installation security fixes are
+  inherited rather than copied into Glaze.
+- Run the real HackDigest packaged consumer canary for runtime, build and
+  dependency changes in main-targeted PRs, not just workflow edits.
 
 ### Fixed
 
