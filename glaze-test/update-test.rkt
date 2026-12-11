@@ -57,7 +57,7 @@
                       4
                       'msi
                       '("/quiet")
-                      #f))
+                      #f 'app))
    (define manifest
      (update-manifest "dev.glaze.test"
                       "1.2.0"
