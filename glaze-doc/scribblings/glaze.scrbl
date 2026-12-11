@@ -1367,7 +1367,9 @@ subsequent synchronous signature verification.
 Checks application identity, channel, exact SemVer precedence, minimum version,
 rollout bucket, platform, and architecture. When @racket[installer] is not
 @racket[#f], the signed artifact's installer symbol must also match exactly;
-no matching artifact returns @racket[#f]. Every signed artifact declares its
+no matching artifact returns @racket[#f]. If the installer is unspecified,
+selection succeeds only when exactly one artifact matches; ambiguity raises
+an error rather than choosing by manifest order. Every signed artifact declares its
 component: @racket['app], @racket['cli], or @racket['tool]. Selection matches
 that component exactly; duplicates of the platform/architecture/installer/
 component identity are rejected during parsing. No component fallback occurs.
