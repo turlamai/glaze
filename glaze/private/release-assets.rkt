@@ -100,17 +100,17 @@
 
 ;; ---- required targets -----------------------------------------------------
 
-;; glaze artifacts carry platform/architecture/installer (no component tag), so
-;; a required target is the three-part form platform:arch:installer.
+;; A release target names the complete signed artifact identity.
 (define (parse-release-target value)
-  (define parts (map string->symbol (string-split value ":")))
-  (unless (and (= (length parts) 3)
+  (define parts (map string->symbol (string-split value ":" #:trim? #f)))
+  (unless (and (= (length parts) 4)
                (memq (first parts) '(windows macos linux))
                (memq (second parts) '(x64 arm64))
-               (installer-extension (third parts)))
+               (installer-extension (third parts))
+               (memq (fourth parts) '(app cli tool)))
     (raise-arguments-error
      'verify-release-assets
-     "--require expects platform:arch:installer (windows|macos|linux : x64|arm64 : a known installer kind)"
+     "--require expects platform:arch:installer:component (windows|macos|linux : x64|arm64 : known installer : app|cli|tool)"
      "value"
      value))
   parts)
@@ -235,6 +235,8 @@
               (symbol->string (update-artifact-architecture artifact))
               'installer
               (symbol->string installer)
+              'component
+              (symbol->string (update-artifact-component artifact))
               'ok
               (null? asset-problems)
               'problems
@@ -250,7 +252,8 @@
     (for/list ([artifact (in-list artifacts)])
       (list (update-artifact-platform artifact)
             (update-artifact-architecture artifact)
-            (update-artifact-installer artifact))))
+            (update-artifact-installer artifact)
+            (update-artifact-component artifact))))
   (define missing-targets
     (for/list ([target (in-list required-targets)]
                #:unless (member target available-targets equal?))
