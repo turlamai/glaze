@@ -1,7 +1,6 @@
 #lang racket/base
 
-;; A deployed schema-1 feed may distinguish app, CLI and tool artifacts
-;; using component, rather than the optional artifact signature field.
+;; The 1.0 artifact model requires an explicit app, CLI or tool component.
 (require json
          net/base64
          racket/file
@@ -15,12 +14,12 @@
 (define config
   (updater-config "dev.glaze.component" "1.0.0" 'stable 'windows 'x64
                   #f "release" 0 1024))
-(define legacy
-  (update-artifact 'windows 'x64 "https://example.invalid/legacy.zip"
-                   (make-string 64 #\a) 10 'zip '() #f))
+(define app-artifact
+  (update-artifact 'windows 'x64 "https://example.invalid/app.zip"
+                   (make-string 64 #\a) 10 'zip '() #f 'app))
 (define manifest
   (update-manifest "dev.glaze.component" "2.0.0" 2 'stable
-                   "2026-12-11T00:00:00Z" "1.0.0" #f #t 100 (list legacy)))
+                   "2026-12-11T00:00:00Z" "1.0.0" #f #t 100 (list app-artifact)))
 (define payload (read-json (open-input-bytes (update-manifest->payload-bytes manifest))))
 (define base (hash-remove (car (hash-ref payload 'artifacts)) 'signature))
 (define (tag component url)
@@ -42,25 +41,27 @@
 (check-equal? (selected-url tagged 'app) app-url)
 (check-equal? (selected-url tagged 'cli) cli-url)
 (check-false (selected-url tagged 'tool))
-(check-false (select-update config tagged))
+(check-equal? (update-artifact-url (update-candidate-artifact (select-update config tagged))) app-url)
 (check-false (select-update config tagged #:component 'app #:installer 'msi))
-(check-equal? (selected-url manifest #f) (update-artifact-url legacy))
-(check-false (selected-url manifest 'app))
-(check-equal? (selected-url (payload-bytes->update-manifest
-                             (encode (list cli base app))) #f)
-              (update-artifact-url legacy))
-(check-true (update-artifact? (car (update-manifest-artifacts tagged))))
+(check-equal? (selected-url manifest 'app) (update-artifact-url app-artifact))
+(check-false (selected-url manifest 'cli))
+(check-equal? (update-artifact-component (car (update-manifest-artifacts tagged))) 'cli)
 (check-false (update-artifact-signature (car (update-manifest-artifacts tagged))))
 (check-equal? (payload-bytes->update-manifest (update-manifest->payload-bytes tagged)) tagged)
-(check-exn #rx"unsupported artifact component"
+(check-exn exn:fail?
            (lambda () (payload-bytes->update-manifest (encode (list (tag "unknown" app-url))))))
-(check-exn #rx"unsupported artifact component"
+(check-exn exn:fail?
            (lambda () (payload-bytes->update-manifest (encode (list (tag #t app-url))))))
+(check-exn exn:fail?
+           (lambda () (payload-bytes->update-manifest (encode (list (hash-remove app 'component))))))
+(check-exn exn:fail?
+           (lambda () (payload-bytes->update-manifest (encode (list (tag 'null app-url))))))
+(check-exn #rx"duplicate artifact identity"
+           (lambda () (payload-bytes->update-manifest (encode (list app (tag "app" cli-url))))))
 (check-exn exn:fail:contract?
            (lambda () (select-update config tagged #:component "app")))
 
-;; Sign the original legacy payload bytes, not the reserialized Glaze
-;; manifest, to exercise compatibility with an independently produced feed.
+;; Verify the exact signed payload bytes, not a reserialized manifest.
 (when (openssl-available?)
   (define work (make-temporary-file "glaze-component-~a" 'directory))
   (dynamic-wind
