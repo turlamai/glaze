@@ -94,7 +94,10 @@
    (check-equal? multi-roundtrip multi)
    (check-equal? (update-candidate-artifact (select-update config multi-roundtrip #:installer 'msi))
                  artifact)
-   (check-equal? (update-candidate-artifact (select-update config multi)) portable)
+   (check-exn #rx"ambiguous artifact selection" (lambda () (select-update config multi)))
+   (check-exn #rx"ambiguous artifact selection"
+              (lambda ()
+                (select-update config (struct-copy update-manifest multi [artifacts (reverse (update-manifest-artifacts multi))]))))
    (check-equal? (update-candidate-artifact (select-update config multi #:installer 'msi)) artifact)
    (check-equal? (update-candidate-artifact (select-update config multi #:installer 'zip)) portable)
    (check-false (select-update config multi #:installer 'nsis))
