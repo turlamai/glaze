@@ -12,7 +12,7 @@
                                      source
                                      destination
                                      #:installer installer
-                                     #:component [component #f]
+                                     #:component [component 'app]
                                      #:stop stop
                                      #:health-check health-check
                                      #:restart restart
