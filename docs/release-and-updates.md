@@ -147,6 +147,53 @@ whose rollback would delete user data is worse than a failed install. The
 application owns data migration, backup and restore; Glaze does not touch the
 product's data.
 
+### Experimental verified single-file update transaction
+
+For application-owned unmanaged single-file installations only, import
+`glaze/update-transaction` and call:
+
+```racket
+(apply-verified-file-update! config signed-envelope-bytes downloaded-file installed-file
+                             #:installer 'appimage
+                             #:stop stop-application!
+                             #:health-check verify-installed-application!
+                             #:restart start-application!)
+```
+
+The installer must be `'appimage` or `'portable`, and the artifact must
+itself be the complete replacement file, not an archive or a native package
+manager installer. The caller owns both paths, the trusted parent directory,
+the pinned key and the actual installed version in the configuration.
+The adapter verifies the bounded signed envelope and eligibility again,
+requires the signed rollback permission, verifies the source before stopping
+the application, verifies Waybill's staged copy and checks installed bytes
+before and after the health probe. It never extracts archives or executes an
+installer. All three callbacks accept one installed path and must approve with
+exactly true. Stop must establish quiescence; health must leave no process
+or open handle that could prevent rollback. The caller must also coordinate
+external writers and preserve platform-required metadata (including executable
+permissions); byte verification alone cannot certify those properties.
+
+The transaction uses Waybill's shared installation lock and journal. A failed
+precommit health check restores the previous file. Restart follows commit;
+restart failure leaves the new file installed and must not trigger automatic
+rollback. Waybill's structured exception phase is `stop`, `install` or
+`restart`. An install-phase exception is not proof of successful recovery,
+especially after postcommit cleanup fails. Inspect and authenticate surviving
+files before restarting. Interrupted transaction recovery remains an explicit
+application responsibility; this adapter does not infer which version should
+survive. The existing low-level Glaze install-plan contract is unchanged.
+
+### Ownership boundary with Waybill
+
+Glaze owns application identity, authenticated feed selection, user-visible
+update state, process handoff policy and product-specific acceptance. Waybill
+owns generic HTTPS transfer, native packaging, filesystem transactions,
+locking, journaling and recovery. Use released Waybill APIs through the
+package catalog; qualify dependency changes with Glaze's platform matrix.
+Do not copy Waybill internals or introduce a competing transaction journal.
+Native package managers retain ownership of their installation lifecycle.
+
 ## Evidence for each installation shape
 
 For every supported installation shape (portable zip, MSI, dmg, deb, rpm,
