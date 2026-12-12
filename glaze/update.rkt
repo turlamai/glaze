@@ -54,7 +54,8 @@
 
 (define update-manifest-schema-version 1)
 
-(struct update-artifact (platform architecture url sha256 size installer arguments signature component)
+(struct update-artifact
+        (platform architecture url sha256 size installer arguments signature component)
   #:transparent)
 
 (define (component? value)
@@ -212,25 +213,25 @@
                            "artifact signature must be null or base64 text"
                            "value"
                            signature))
-  (update-artifact (string->symbol (required value 'platform string? "string"))
-                   (string->symbol (required value 'architecture string? "string"))
-                   (required value
-                             'url
-                             (lambda (candidate)
-                               (and (string? candidate) (regexp-match? #px"^https://" candidate)))
-                             "HTTPS URL")
-                   (string-downcase sha256)
-                   (required value 'size exact-nonnegative-integer? "non-negative integer")
-                   (string->symbol (required value 'installer string? "string"))
-                   (required value
-                             'arguments
-                             (lambda (candidate) (and (list? candidate) (andmap string? candidate)))
-                             "array of strings")
-                   (and (not (eq? signature 'null)) signature)
-                   (string->symbol
-                    (required value 'component
-                              (lambda (v) (and (string? v) (component? (string->symbol v))))
-                              "app, cli, or tool"))))
+  (update-artifact
+   (string->symbol (required value 'platform string? "string"))
+   (string->symbol (required value 'architecture string? "string"))
+   (required value
+             'url
+             (lambda (candidate) (and (string? candidate) (regexp-match? #px"^https://" candidate)))
+             "HTTPS URL")
+   (string-downcase sha256)
+   (required value 'size exact-nonnegative-integer? "non-negative integer")
+   (string->symbol (required value 'installer string? "string"))
+   (required value
+             'arguments
+             (lambda (candidate) (and (list? candidate) (andmap string? candidate)))
+             "array of strings")
+   (and (not (eq? signature 'null)) signature)
+   (string->symbol (required value
+                             'component
+                             (lambda (v) (and (string? v) (component? (string->symbol v))))
+                             "app, cli, or tool"))))
 (define (payload-bytes->update-manifest payload)
   (define value
     (with-handlers ([exn:fail? (lambda (error)
@@ -420,11 +421,11 @@
     [else
      (define matches
        (for/list ([item (in-list (update-manifest-artifacts manifest))]
-                   #:when
-                   (and (eq? (update-artifact-platform item) (updater-config-platform config))
-                        (eq? (update-artifact-architecture item) (updater-config-architecture config))
-                        (or (not installer) (eq? (update-artifact-installer item) installer))
-                        (eq? (update-artifact-component item) component)))
+                  #:when
+                  (and (eq? (update-artifact-platform item) (updater-config-platform config))
+                       (eq? (update-artifact-architecture item) (updater-config-architecture config))
+                       (or (not installer) (eq? (update-artifact-installer item) installer))
+                       (eq? (update-artifact-component item) component)))
          item))
      (cond
        [(null? matches) #f]
