@@ -57,7 +57,8 @@
                       4
                       'msi
                       '("/quiet")
-                      #f 'app))
+                      #f
+                      'app))
    (define manifest
      (update-manifest "dev.glaze.test"
                       "1.2.0"
@@ -95,9 +96,12 @@
    (check-equal? (update-candidate-artifact (select-update config multi-roundtrip #:installer 'msi))
                  artifact)
    (check-exn #rx"ambiguous artifact selection" (lambda () (select-update config multi)))
-   (check-exn #rx"ambiguous artifact selection"
-              (lambda ()
-                (select-update config (struct-copy update-manifest multi [artifacts (reverse (update-manifest-artifacts multi))]))))
+   (check-exn
+    #rx"ambiguous artifact selection"
+    (lambda ()
+      (select-update
+       config
+       (struct-copy update-manifest multi [artifacts (reverse (update-manifest-artifacts multi))]))))
    (check-equal? (update-candidate-artifact (select-update config multi #:installer 'msi)) artifact)
    (check-equal? (update-candidate-artifact (select-update config multi #:installer 'zip)) portable)
    (check-false (select-update config multi #:installer 'nsis))
