@@ -302,6 +302,7 @@
                                    update-artifact
                                    update-artifact-architecture
                                    update-artifact-arguments
+                                   update-artifact-component
                                    update-artifact-installer
                                    update-artifact-platform
                                    update-artifact-sha256

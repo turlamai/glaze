@@ -22,7 +22,8 @@ transport to Waybill. No second feed format or signing implementation.
 
 The constructor accepts an existing `updater-config`, HTTPS manifest URL,
 and a caller-owned destination path (resolved once at construction). Optional
-`#:installer` selects the installed format without fallback; optional
+`#:component` selects exactly `'app`, `'cli`, or `'tool'`; the default is `'app`. Each artifact must declare its component in the signed manifest. `#:installer` selects the installed format without fallback; omit it only if
+there is one matching installer. Ambiguous selection fails closed. Optional
 `#:trusted-ca-file` supplies scoped CA trust for both operations. Keep the
 configuration, pinned key and destination under trusted backend ownership.
 Never accept these values directly from a web page or remote command.
@@ -74,6 +75,5 @@ a failed/cancelled download can be retried with the selected candidate.
 Applications should recheck the feed when freshness is required.
 
 This first slice does **not** run installers, apply directory transactions,
-restart a process, persist recovery state, support multiple components in
-a legacy feed, rotate trust roots, or add a CLI. Those are separate acceptance
+restart a process, persist recovery state, rotate trust roots, or add a CLI. Those are separate acceptance
 gates. Existing low-level `glaze/update` procedures remain available.

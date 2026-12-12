@@ -14,7 +14,8 @@
                    100
                    'zip
                    '()
-                   #f))
+                   #f
+                   'app))
 (define manifest
   (update-manifest "dev.glaze.test"
                    "2.0.0"
