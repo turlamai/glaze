@@ -170,11 +170,12 @@
 (check-equal? (hash-ref aligned 'required-targets-missing) '())
 (check-equal? (hash-ref (first (hash-ref aligned 'assets)) 'component) "app")
 (define missing-cli
-  (check-release-assets (manifest one) gh-base (facts-for one)
+  (check-release-assets (manifest one)
+                        gh-base
+                        (facts-for one)
                         #:required-targets '((windows x64 msi cli))))
 (check-false (hash-ref missing-cli 'ok))
 (check-equal? (hash-ref missing-cli 'required-targets-missing) '("windows:x64:msi:cli"))
-
 
 ;; ---- check-release-assets: base URL and tag ------------------------------
 
@@ -251,7 +252,10 @@
                                             '((windows x64 msi app) (linux x64 appimage app)))
                       'ok))
 (define missing-target
-  (check-release-assets (manifest multi) gh-base multi-facts #:required-targets '((macos arm64 dmg app))))
+  (check-release-assets (manifest multi)
+                        gh-base
+                        multi-facts
+                        #:required-targets '((macos arm64 dmg app))))
 (check-false (hash-ref missing-target 'ok))
 (check-equal? (hash-ref missing-target 'required-targets-missing) '("macos:arm64:dmg:app"))
 
@@ -284,7 +288,8 @@
                                      (file-size asset-path)
                                      'msi
                                      '()
-                                     #f 'app))
+                                     #f
+                                     'app))
                   (define signed-manifest
                     (update-manifest "com.example.app"
                                      "1.2.0"
