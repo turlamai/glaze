@@ -15,7 +15,8 @@
          managed-updater-wait)
 
 (struct operation (cancel done worker) #:mutable)
-(struct managed-updater (config url installer destination ca limits lock snapshot candidate active)
+(struct managed-updater
+        (config url installer component destination ca limits lock snapshot candidate active)
   #:mutable)
 
 (struct transfer-limits
@@ -25,6 +26,7 @@
                               url
                               destination
                               #:installer [installer #f]
+                              #:component [component 'app]
                               #:trusted-ca-file [ca #f]
                               #:maximum-manifest-bytes [manifest-bytes (* 1024 1024)]
                               #:connect-timeout-seconds [connect 10]
@@ -40,6 +42,8 @@
     (raise-argument-error 'make-managed-updater "path-string?" destination))
   (unless (or (not installer) (symbol? installer))
     (raise-argument-error 'make-managed-updater "(or/c #f symbol?)" installer))
+  (unless (memq component '(app cli tool))
+    (raise-argument-error 'make-managed-updater "(or/c 'app 'cli 'tool)" component))
   (unless (or (not ca) (path-string? ca))
     (raise-argument-error 'make-managed-updater "(or/c #f path-string?)" ca))
   (unless (exact-positive-integer? manifest-bytes)
@@ -51,6 +55,7 @@
    config
    (string->immutable-string url)
    installer
+   component
    (path->complete-path destination)
    (and ca (path->complete-path ca))
    (transfer-limits manifest-bytes connect check-stall check-total download-stall download-total)
@@ -144,32 +149,36 @@
 (define current-download (make-parameter download-update))
 
 (define (managed-updater-start-check! u)
-  (start!
-   u
-   "checking"
-   (lambda () #f)
-   (lambda (op _)
-     (define config (managed-updater-config u))
-     (define limits (managed-updater-limits u))
-     (define manifest
-       ((current-fetch) (managed-updater-url u)
-                        (updater-config-public-key config)
-                        #:key-id (updater-config-expected-key-id config)
-                        #:maximum-bytes (transfer-limits-manifest-bytes limits)
-                        #:connect-timeout-seconds (transfer-limits-connect limits)
-                        #:stall-timeout-seconds (transfer-limits-check-stall limits)
-                        #:total-timeout-seconds (transfer-limits-check-total limits)
-                        #:cancel-evt (semaphore-peek-evt (operation-cancel op))
-                        #:trusted-ca-file (managed-updater-ca u)))
-     (define candidate (select-update config manifest #:installer (managed-updater-installer u)))
-     (finish! u
-              op
-              (list 'phase
-                    (if candidate "available" "up-to-date")
-                    'availableVersion
-                    (and candidate (string->immutable-string (update-manifest-version manifest))))
-              #:check? #t
-              #:candidate candidate))))
+  (start! u
+          "checking"
+          (lambda () #f)
+          (lambda (op _)
+            (define config (managed-updater-config u))
+            (define limits (managed-updater-limits u))
+            (define manifest
+              ((current-fetch) (managed-updater-url u)
+                               (updater-config-public-key config)
+                               #:key-id (updater-config-expected-key-id config)
+                               #:maximum-bytes (transfer-limits-manifest-bytes limits)
+                               #:connect-timeout-seconds (transfer-limits-connect limits)
+                               #:stall-timeout-seconds (transfer-limits-check-stall limits)
+                               #:total-timeout-seconds (transfer-limits-check-total limits)
+                               #:cancel-evt (semaphore-peek-evt (operation-cancel op))
+                               #:trusted-ca-file (managed-updater-ca u)))
+            (define candidate
+              (select-update config
+                             manifest
+                             #:installer (managed-updater-installer u)
+                             #:component (managed-updater-component u)))
+            (finish! u
+                     op
+                     (list 'phase
+                           (if candidate "available" "up-to-date")
+                           'availableVersion
+                           (and candidate
+                                (string->immutable-string (update-manifest-version manifest))))
+                     #:check? #t
+                     #:candidate candidate))))
 
 (define (managed-updater-start-download! u)
   (start! u

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Require a first-class signed component (`app`, `cli`, or `tool`) on every
+  update artifact. Reject missing components and duplicate artifact identities.
+  Release verification now uses `platform:arch:installer:component` targets.
+  This intentionally replaces the pre-1.0 artifact constructor and feed contract;
+  no compatibility shim is provided.
+
 ### Added
 
 - Select the signed update artifact by installed package format with optional
