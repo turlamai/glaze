@@ -1334,7 +1334,8 @@ For installed applications, the signed updater is the preferred path. An
 channel, minimum supported version, staged rollout percentage, and a set of
 platform/architecture @racket[update-artifact] values into one Ed25519-signed
 payload. Artifact records include a bounded size, SHA-256 digest, installer
-kind and arguments, and an optional second Ed25519 signature.
+kind and arguments, a required component symbol, and an optional second
+Ed25519 signature.
 
 @defproc[(fetch-update-manifest [manifest-url string?]
                                 [public-key path-string?]
@@ -1360,13 +1361,18 @@ subsequent synchronous signature verification.
 
 @defproc[(select-update [config updater-config?]
                         [manifest update-manifest?]
-                        [#:installer installer (or/c #f symbol?) #f])
+                        [#:installer installer (or/c #f symbol?) #f]
+                        [#:component component (or/c 'app 'cli 'tool) 'app])
          (or/c #f update-candidate?)]{
 Checks application identity, channel, exact SemVer precedence, minimum version,
 rollout bucket, platform, and architecture. When @racket[installer] is not
 @racket[#f], the signed artifact's installer symbol must also match exactly;
-no matching artifact returns @racket[#f]. The default preserves first-match
-selection by platform and architecture.
+no matching artifact returns @racket[#f]. If the installer is unspecified,
+selection succeeds only when exactly one artifact matches; ambiguity raises
+an error rather than choosing by manifest order. Every signed artifact declares its
+component: @racket['app], @racket['cli], or @racket['tool]. Selection matches
+that component exactly; duplicates of the platform/architecture/installer/
+component identity are rejected during parsing. No component fallback occurs.
 }
 
 @defproc[(download-update [config updater-config?]

@@ -54,8 +54,13 @@
 
 (define update-manifest-schema-version 1)
 
-(struct update-artifact (platform architecture url sha256 size installer arguments signature)
+(struct update-artifact
+        (platform architecture url sha256 size installer arguments signature component)
   #:transparent)
+
+(define (component? value)
+  (and (memq value '(app cli tool)) #t))
+
 (struct update-manifest
         (application-id version
                         build
@@ -157,7 +162,9 @@
           'arguments
           (update-artifact-arguments artifact)
           'signature
-          (or (update-artifact-signature artifact) 'null)))
+          (or (update-artifact-signature artifact) 'null)
+          'component
+          (symbol->string (update-artifact-component artifact))))
 
 (define (update-manifest->payload-bytes manifest)
   (unless (update-manifest? manifest)
@@ -206,22 +213,25 @@
                            "artifact signature must be null or base64 text"
                            "value"
                            signature))
-  (update-artifact (string->symbol (required value 'platform string? "string"))
-                   (string->symbol (required value 'architecture string? "string"))
-                   (required value
-                             'url
-                             (lambda (candidate)
-                               (and (string? candidate) (regexp-match? #px"^https://" candidate)))
-                             "HTTPS URL")
-                   (string-downcase sha256)
-                   (required value 'size exact-nonnegative-integer? "non-negative integer")
-                   (string->symbol (required value 'installer string? "string"))
-                   (required value
-                             'arguments
-                             (lambda (candidate) (and (list? candidate) (andmap string? candidate)))
-                             "array of strings")
-                   (and (not (eq? signature 'null)) signature)))
-
+  (update-artifact
+   (string->symbol (required value 'platform string? "string"))
+   (string->symbol (required value 'architecture string? "string"))
+   (required value
+             'url
+             (lambda (candidate) (and (string? candidate) (regexp-match? #px"^https://" candidate)))
+             "HTTPS URL")
+   (string-downcase sha256)
+   (required value 'size exact-nonnegative-integer? "non-negative integer")
+   (string->symbol (required value 'installer string? "string"))
+   (required value
+             'arguments
+             (lambda (candidate) (and (list? candidate) (andmap string? candidate)))
+             "array of strings")
+   (and (not (eq? signature 'null)) signature)
+   (string->symbol (required value
+                             'component
+                             (lambda (v) (and (string? v) (component? (string->symbol v))))
+                             "app, cli, or tool"))))
 (define (payload-bytes->update-manifest payload)
   (define value
     (with-handlers ([exn:fail? (lambda (error)
@@ -260,6 +270,16 @@
                            "previous_version must be null or SemVer"
                            "value"
                            previous))
+  (define artifacts (map jsexpr->artifact (required value 'artifacts list? "array")))
+  (define duplicate
+    (check-duplicates artifacts
+                      #:key (lambda (a)
+                              (list (update-artifact-platform a)
+                                    (update-artifact-architecture a)
+                                    (update-artifact-installer a)
+                                    (update-artifact-component a)))))
+  (when duplicate
+    (error 'payload-bytes->update-manifest "duplicate artifact identity"))
   (update-manifest
    (required value
              'application_id
@@ -282,7 +302,7 @@
              'rollout
              (lambda (candidate) (and (exact-integer? candidate) (<= 0 candidate 100)))
              "integer from 0 through 100")
-   (map jsexpr->artifact (required value 'artifacts list? "array"))))
+   artifacts))
 
 (define (bytes->base64-string value)
   (bytes->string/utf-8 (base64-encode value #"")))
@@ -382,13 +402,15 @@
   ;; Glaze's exact-payload Ed25519 verification before decoding metadata.
   (verify-signed-update-manifest (open-input-bytes bytes) public-key #:key-id key-id))
 
-(define (select-update config manifest #:installer [installer #f])
+(define (select-update config manifest #:installer [installer #f] #:component [component 'app])
   (unless (updater-config? config)
     (raise-argument-error 'select-update "updater-config?" config))
   (unless (update-manifest? manifest)
     (raise-argument-error 'select-update "update-manifest?" manifest))
   (unless (or (not installer) (symbol? installer))
     (raise-argument-error 'select-update "(or/c #f symbol?)" installer))
+  (unless (component? component)
+    (raise-argument-error 'select-update "(or/c 'app 'cli 'tool)" component))
   (cond
     [(not (string=? (updater-config-application-id config) (update-manifest-application-id manifest)))
      (error 'select-update "update manifest application identity mismatch")]
@@ -397,14 +419,18 @@
     [(semver<? (updater-config-current-version config) (update-manifest-minimum-version manifest)) #f]
     [(>= (updater-config-rollout-bucket config) (update-manifest-rollout manifest)) #f]
     [else
-     (define artifact
-       (for/first ([item (in-list (update-manifest-artifacts manifest))]
-                   #:when
-                   (and (eq? (update-artifact-platform item) (updater-config-platform config))
-                        (eq? (update-artifact-architecture item) (updater-config-architecture config))
-                        (or (not installer) (eq? (update-artifact-installer item) installer))))
+     (define matches
+       (for/list ([item (in-list (update-manifest-artifacts manifest))]
+                  #:when
+                  (and (eq? (update-artifact-platform item) (updater-config-platform config))
+                       (eq? (update-artifact-architecture item) (updater-config-architecture config))
+                       (or (not installer) (eq? (update-artifact-installer item) installer))
+                       (eq? (update-artifact-component item) component)))
          item))
-     (and artifact (update-candidate manifest artifact))]))
+     (cond
+       [(null? matches) #f]
+       [(null? (cdr matches)) (update-candidate manifest (car matches))]
+       [else (error 'select-update "ambiguous artifact selection; specify the installed format")])]))
 
 ;; Retain the historical integrity diagnostics without matching Waybill's
 ;; human-readable messages. Other transfer failures retain structured reasons.

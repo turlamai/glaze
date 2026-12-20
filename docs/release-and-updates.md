@@ -245,6 +245,17 @@ by a local-CA test only on hosts with OpenSSL 3, not by the package job.
 
 The schema-1 verifier checks the expected key ID and Ed25519 signature over the exact original payload bytes before parsing the manifest JSON. `read-signed-update-manifest` remains an unverified inspection API; use `verify-signed-update-manifest` before acting on any feed. This change does not migrate feeds to Keel's optional binary format or change the existing signing keys.
 
+The canonical pre-1.0 manifest requires a signed `component` field on every
+artifact: `app`, `cli`, or `tool`. The identity is the tuple
+(platform, architecture, installer, component); duplicates are rejected.
+Use `#:component` with `select-update`, `make-managed-updater`, or
+`apply-verified-file-update!` (default `'app`). No fallback between
+components is allowed. If the installed format is unspecified and multiple
+artifacts match, selection fails instead of depending on manifest order.
+The artifact structure includes component directly;
+publishers must emit the canonical contract. Missing or null components
+are rejected; no pre-1.0 feed shim is provided.
+
 ### Experimental managed update controller
 
 See [managed updater](managed-updater.md) for the shared check/download lifecycle,
