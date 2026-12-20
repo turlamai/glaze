@@ -40,7 +40,7 @@ jobs:
           - os: macos-15-intel
             arch: x64
     env:
-      HACKDIGEST_REF: '2585de1'
+      HACKDIGEST_REF: '2585de1689dfe9918297a3385eb7ad48cd408d4b'
       HACKDIGEST_SELFTEST: '1'
       GLAZE_NO_STARTUP_DIALOG: '1'
       WEBKIT_DISABLE_DMABUF_RENDERER: '1'
