@@ -5,8 +5,15 @@ name: Consumer canary
 on:
   workflow_dispatch:
   pull_request:
+    branches: [main]
     paths:
       - '.github/workflows/consumer-canary.yml'
+      - '.github/actions/setup-glaze/**'
+      - 'info.rkt'
+      - 'glaze/**'
+      - 'glaze-cli/**'
+      - 'templates/**'
+      - 'scripts/**'
 
 permissions:
   contents: read

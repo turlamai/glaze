@@ -597,6 +597,10 @@
      (tellv app setActivationPolicy: #:type _int NSApplicationActivationPolicyRegular)
      (unless standard-menus-installed?
        (install-standard-menus! app)
+       ;; Our custom event pump does not call NSApplication.run, which
+       ;; normally completes AppKit launch. Finish it once before creating
+       ;; the first window so system accessibility clients can reach us.
+       (tellv app finishLaunching)
        (set! standard-menus-installed? #t))
      (disable-app-nap!)
      ;; macOS 14+ deprecates activateIgnoringOtherApps: in favor of -activate.
