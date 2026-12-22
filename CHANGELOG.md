@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows: `#:appearance 'system` now follows the user's "apps use light
+  theme" setting for the title bar. It used to request the dark caption
+  unconditionally, which produced a dark title bar over a light page (or
+  a light title bar over a dark page when the page pinned its own theme)
+  on light-mode systems. The preference is re-read on every system theme
+  change while the window is open.
+
 ### Changed
 
 - Require a first-class signed component (`app`, `cli`, or `tool`) on every
