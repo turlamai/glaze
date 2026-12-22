@@ -133,11 +133,19 @@
 (define RegGetValueW
   (and advapi32
        (with-handlers ([exn:fail? (lambda (_) #f)])
-         (get-ffi-obj "RegGetValueW" advapi32
-                      (_fun _int64 _string/utf-16 _string/utf-16 _uint32
-                            _pointer (data : (_ptr o _uint32)) (size : (_ptr o _uint32))
-                            -> (r : _int32)
-                            -> (values r data))
+         (get-ffi-obj "RegGetValueW"
+                      advapi32
+                      (_fun _int64
+                            _string/utf-16
+                            _string/utf-16
+                            _uint32
+                            _pointer
+                            (data : (_ptr o _uint32))
+                            (size : (_ptr o _uint32))
+                            ->
+                            (r : _int32)
+                            ->
+                            (values r data))
                       (lambda () #f)))))
 (define HKEY_CURRENT_USER #x-7FFFFFFF)
 (define RRF_RT_REG_DWORD #x00000010)
@@ -146,12 +154,12 @@
 ;; back to light, which is the Windows default.
 (define (system-apps-dark?)
   (and RegGetValueW
-       (let-values ([(r data)
-                     (RegGetValueW HKEY_CURRENT_USER
-                                   "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
-                                   "AppsUseLightTheme"
-                                   RRF_RT_REG_DWORD
-                                   #f)])
+       (let-values ([(r data) (RegGetValueW
+                               HKEY_CURRENT_USER
+                               "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
+                               "AppsUseLightTheme"
+                               RRF_RT_REG_DWORD
+                               #f)])
          (and (zero? r) (zero? data)))))
 
 (define (dwm-set-value! hwnd attribute value)
@@ -172,7 +180,8 @@
      (reset-caption-colors! hwnd)
      ;; System mode must also defer to accessibility contrast settings.
      ;; Keep the default request usable when the contrast probe is absent.
-     (dwm-set-value! hwnd DWMWA_USE_IMMERSIVE_DARK_MODE
+     (dwm-set-value! hwnd
+                     DWMWA_USE_IMMERSIVE_DARK_MODE
                      (if (and (not (high-contrast-or-unknown?)) (system-apps-dark?)) 1 0))
      #t]
     [(high-contrast-or-unknown?)
