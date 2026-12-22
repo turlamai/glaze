@@ -90,9 +90,11 @@
 (define kernel32 (ffi-lib "kernel32"))
 (define ole32 (ffi-lib "ole32"))
 
-;; Opt in to system-controlled non-client dark mode. Windows 11 documents
-;; attribute 20 as following the system setting, not forcing a dark caption.
-;; Older systems may reject the attribute; leave their default frame intact.
+;; Opt in to a dark non-client area. Attribute 20 is a request, not a
+;; "follow the system" switch: 1 forces a dark caption on every build that
+;; supports it, so 'system resolves the AppsUseLightTheme preference
+;; explicitly (see system-apps-dark?). Older systems may reject the
+;; attribute; leave their default frame intact.
 (define dwmapi
   (with-handlers ([exn:fail? (lambda (_) #f)])
     (ffi-lib "dwmapi")))
@@ -121,6 +123,45 @@
         (or (zero? (SystemParametersInfoW #x0042 (ctype-sizeof _HIGHCONTRASTW) hc 0))
             (not (zero? (bitwise-and (HIGHCONTRASTW-flags hc) 1)))))))
 
+;; The "apps use light theme" preference is the only documented source for
+;; the system app appearance. DWMWA_USE_IMMERSIVE_DARK_MODE does not follow
+;; the system: 1 always forces a dark caption, so 'system must resolve the
+;; preference here and again on every WM_SETTINGCHANGE.
+(define advapi32
+  (with-handlers ([exn:fail? (lambda (_) #f)])
+    (ffi-lib "Advapi32")))
+(define RegGetValueW
+  (and advapi32
+       (with-handlers ([exn:fail? (lambda (_) #f)])
+         (get-ffi-obj "RegGetValueW"
+                      advapi32
+                      (_fun _int64
+                            _string/utf-16
+                            _string/utf-16
+                            _uint32
+                            _pointer
+                            (data : (_ptr o _uint32))
+                            (size : (_ptr o _uint32))
+                            ->
+                            (r : _int32)
+                            ->
+                            (values r data))
+                      (lambda () #f)))))
+(define HKEY_CURRENT_USER #x-7FFFFFFF)
+(define RRF_RT_REG_DWORD #x00000010)
+
+;; #t when the user picked the dark app theme; an unreadable preference falls
+;; back to light, which is the Windows default.
+(define (system-apps-dark?)
+  (and RegGetValueW
+       (let-values ([(r data) (RegGetValueW
+                               HKEY_CURRENT_USER
+                               "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
+                               "AppsUseLightTheme"
+                               RRF_RT_REG_DWORD
+                               #f)])
+         (and (zero? r) (zero? data)))))
+
 (define (dwm-set-value! hwnd attribute value)
   (and hwnd
        DwmSetWindowAttribute
@@ -139,7 +180,9 @@
      (reset-caption-colors! hwnd)
      ;; System mode must also defer to accessibility contrast settings.
      ;; Keep the default request usable when the contrast probe is absent.
-     (dwm-set-value! hwnd DWMWA_USE_IMMERSIVE_DARK_MODE (if (high-contrast-or-unknown?) 0 1))
+     (dwm-set-value! hwnd
+                     DWMWA_USE_IMMERSIVE_DARK_MODE
+                     (if (and (not (high-contrast-or-unknown?)) (system-apps-dark?)) 1 0))
      #t]
     [(high-contrast-or-unknown?)
      ;; Explicit colors must never override accessibility contrast settings.
