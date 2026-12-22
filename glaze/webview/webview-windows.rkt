@@ -9,9 +9,13 @@
 ;;
 ;; Vtable indices (IUnknown = 0..2):
 ;;   ICoreWebView2Environment : CreateCoreWebView2Controller = 3
-;;   ICoreWebView2Controller  : get_CoreWebView2 = 25
-;;   ICoreWebView2            : get_Source = 4, Navigate = 5,
+;;   ICoreWebView2Controller  : get_CoreWebView2 = 25, put_Bounds = 6
+;;   ICoreWebView2            : get_Settings = 3, get_Source = 4, Navigate = 5,
 ;;                              get_DocumentTitle = 48, OpenDevToolsWindow = 51
+;;   ICoreWebView2Settings    : put_IsZoomControlEnabled = 18,
+;;                              put_AreDefaultContextMenusEnabled = 14
+;;   ICoreWebView2Settings6   : put_IsPinchZoomEnabled = 30,
+;;                              put_IsSwipeNavigationEnabled = 32
 ;;
 ;; HISTORY / debugging note: for a long time this backend appeared blocked
 ;; on a "COM apartment / object lifetime" issue — the ICoreWebView2 obtained
@@ -948,6 +952,47 @@
                             (lambda () (release-com! profile)))]))
          (lambda () (release-com! extended)))])]))
 
+;; Desktop shell defaults (#266): a Glaze window is an application, not a
+;; browser tab. Unless the window was opened with devtools?, drop Ctrl+wheel
+;; zoom, pinch zoom, swipe navigation and the default context menu before the
+;; first navigation. Slots verified against WebView2.h 1.0.2903.40
+;; (Microsoft.Web.WebView2 nupkg): ICoreWebView2.get_Settings = 3;
+;; ICoreWebView2Settings.put_IsZoomControlEnabled = 18,
+;; put_AreDefaultContextMenusEnabled = 14; ICoreWebView2Settings6 (own
+;; vtable, reached through QueryInterface) put_IsPinchZoomEnabled = 30,
+;; put_IsSwipeNavigationEnabled = 32. Older runtimes without Settings6 keep
+;; the first two settings; nothing here is allowed to fail startup.
+(define IID-Settings6
+  (bytes #xac #x3a #xcb #x11 #xc8 #x9b #xb8 #x43 #x83 #xbf #xf4 #x07 #x53 #x71 #x4f #x87))
+
+(define (put-com-bool! obj index value)
+  ((cast (vtfn obj index) _fpointer (_fun _pointer _int32 -> _int32))
+   obj (if value 1 0)))
+
+(define (apply-shell-defaults! cwv devtools?)
+  (define-values (hr settings) (call-with-out cwv 3))
+  (cond
+    [(or (negative? hr) (not settings)) (void)]
+    [else
+     (dynamic-wind
+      void
+      (lambda ()
+        (put-com-bool! settings 18 devtools?) ; IsZoomControlEnabled
+        (put-com-bool! settings 14 devtools?) ; AreDefaultContextMenusEnabled
+        (define qi
+          (cast (vtfn settings 0)
+                _fpointer
+                (_fun _pointer _bytes (p : (_ptr o _pointer)) -> (r : _int32) -> (values r p))))
+        (define-values (hr6 settings6) (qi settings IID-Settings6))
+        (unless (or (negative? hr6) (not settings6))
+          (dynamic-wind
+           void
+           (lambda ()
+             (put-com-bool! settings6 30 devtools?) ; IsPinchZoomEnabled
+             (put-com-bool! settings6 32 devtools?)) ; IsSwipeNavigationEnabled
+           (lambda () (release-com! settings6)))))
+      (lambda () (release-com! settings)))]))
+
 (define (cwv-getter idx) ; LPCWSTR-returning getters (get_Source / get_DocumentTitle)
   (lambda (cwv)
     (and cwv
@@ -1204,6 +1249,7 @@
                   (let ()
                     ;; get_CoreWebView2 supplies an owned out reference.
                     (set-win:webview-cwv-box! wv cwv)
+                    (apply-shell-defaults! cwv devtools?)
                     (define page-theme (apply-page-theme! wv (win:webview-appearance wv)))
                     (when (eq? page-theme 'failed)
                       (log "initial WebView2 profile appearance failed; retaining native caption"))

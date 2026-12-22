@@ -1159,6 +1159,12 @@ actionable explanation. CI environments suppress the dialog and retain the
 exception text in logs.
 
 There is no @racket[#:fallback-browser?] keyword.
+
+With the default @racket[#:devtools? #f] the window behaves like an
+application, not a browser tab: WebView2 drops Ctrl+wheel zoom, pinch zoom,
+swipe navigation and the default context menu, and WKWebView drops
+pinch-to-zoom magnification. Pass @racket[#:devtools? #t] during development
+to keep those browser behaviours together with the inspector.
 }
 
 @defproc[(open-webview

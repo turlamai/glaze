@@ -835,6 +835,13 @@
   ;; web inspectors need a bundle-local override — ignored here.
   (when (and devtools? (tell webview respondsToSelector: #:type _SEL (selector setInspectable:)))
     (tellv webview setInspectable: #:type _bool #t))
+  ;; Desktop shell defaults (#266): a Glaze window is an application, not a
+  ;; browser tab. Without devtools?, pinch-to-zoom magnification is off; the
+  ;; page keeps its own Ctrl/Cmd+scroll handling. WKWebView has no public
+  ;; switch for its context menu, so that part stays with the host.
+  (unless devtools?
+    (when (tell webview respondsToSelector: #:type _SEL (selector setAllowsMagnification:))
+      (tellv webview setAllowsMagnification: #:type _bool #f)))
 
   ;; Delegate forwards windowWillClose: to the on-close thunk and flags the
   ;; closed?-box so the pump loop exits. Registry key: the window's pointer.
