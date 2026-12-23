@@ -82,9 +82,12 @@
 (define (set-app-appearance! app mode)
   (unless (memq mode '(system light dark))
     (raise-argument-error 'set-app-appearance! "(or/c 'system 'light 'dark)" mode))
-  (when app (hash-set! app-appearance-registry app mode))
+  (when app
+    (hash-set! app-appearance-registry app mode))
   ;; #f app (a route built outside run-app, e.g. for tests) has no windows.
-  (for/list ([wv (in-list (if app (unbox (glaze-app-windows-box app)) '()))]
+  (for/list ([wv (in-list (if app
+                              (unbox (glaze-app-windows-box app))
+                              '()))]
              #:unless (webview-set-appearance! wv mode))
     (webview-url wv)))
 
@@ -95,13 +98,13 @@
           ;; JSON gives strings; accept the symbol spelling too so the same
           ;; handler works from Racket-side tests.
           (define raw (and (hash? body) (hash-ref body 'mode #f)))
-          (define mode (cond [(string? raw) (string->symbol raw)]
-                             [(symbol? raw) raw]
-                             [else #f]))
+          (define mode
+            (cond
+              [(string? raw) (string->symbol raw)]
+              [(symbol? raw) raw]
+              [else #f]))
           (if (memq mode '(system light dark))
-              (hasheq 'ok #t
-                      'appearance mode
-                      'refused (set-app-appearance! app mode))
+              (hasheq 'ok #t 'appearance mode 'refused (set-app-appearance! app mode))
               (error-response 400 "mode must be system, light or dark" "invalid-args")))))
 
 ;; Random 32-hex-char capability token (racket/random's CSPRNG).
@@ -524,8 +527,7 @@
                                         #:public-dir public-dir
                                         #:content-security-policy csp
                                         #:content-security-policy-report-only csp-report-only))
-              (set-glaze-app-native-info! app
-                                          (app-native routes public-dir authority event-bus nt))
+              (set-glaze-app-native-info! app (app-native routes public-dir authority event-bus nt))
               nt)))
      (define-values (actual-port raw-shutdown)
        (if native?

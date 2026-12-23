@@ -1160,7 +1160,8 @@
              ;; PostWebMessageAsJson consumes a borrowed input string.
              ;; Keep it alive for the synchronous COM call, then free it
              ;; even if the call raises.
-             (define hr (call-with-wstr (native-delivery-json js) (lambda (payload) (post cwv payload))))
+             (define hr
+               (call-with-wstr (native-delivery-json js) (lambda (payload) (post cwv payload))))
              (trace "deliver: post hr=0x~x" (bitwise-and hr #xffffffff))])))
       (loop))))
 
@@ -1695,7 +1696,9 @@
 (define (eval-js! wv script)
   (and (win:webview-deliver-queue wv)
        (not (unbox (win:webview-closed?-box wv)))
-       (begin (async-channel-put (win:webview-deliver-queue wv) (cons 'eval script)) #t)))
+       (begin
+         (async-channel-put (win:webview-deliver-queue wv) (cons 'eval script))
+         #t)))
 
 (define (set-size! wv width height)
   (define hwnd (unbox (win:webview-hwnd-box wv)))

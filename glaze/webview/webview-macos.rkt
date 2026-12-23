@@ -414,7 +414,10 @@
         (with-handlers ([exn:fail? (lambda (_) (void))])
           ;; A pair payload is a webview-eval! script; a string is a GLZ1
           ;; delivery wrapped for __glz1Deliver.
-          (define script (if (pair? (cdr v)) (cddr v) (native-delivery-js (cdr v))))
+          (define script
+            (if (pair? (cdr v))
+                (cddr v)
+                (native-delivery-js (cdr v))))
           (tellv (mac:webview-webview wv)
                  evaluateJavaScript:
                  (->nsstring script)
@@ -983,7 +986,9 @@
 ;; the UI thread); #t means it was queued.
 (define (eval-js! wv script)
   (and (not (unbox (mac:webview-closed?-box wv)))
-       (begin (async-channel-put deliver-queue (list wv 'eval script)) #t)))
+       (begin
+         (async-channel-put deliver-queue (list wv 'eval script))
+         #t)))
 
 (define (set-title! wv t)
   (tellv (mac:webview-window wv) setTitle: (->nsstring t)))

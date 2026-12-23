@@ -429,15 +429,11 @@
       (unless (unbox (lin:webview-closed?-box wv))
         (with-handlers ([exn:fail? (lambda (_) (void))])
           ;; A pair is a webview-eval! script; a string is a GLZ1 delivery.
-          (define script (if (pair? js) (cdr js) (native-delivery-js js)))
-          (webkit_web_view_evaluate_javascript (lin:webview-webview wv)
-                                               script
-                                               -1
-                                               #f
-                                               #f
-                                               #f
-                                               #f
-                                               #f)))
+          (define script
+            (if (pair? js)
+                (cdr js)
+                (native-delivery-js js)))
+          (webkit_web_view_evaluate_javascript (lin:webview-webview wv) script -1 #f #f #f #f #f)))
       (loop))))
 
 (define (pump-loop wv transport)
@@ -595,9 +591,11 @@
   ;; Unless devtools? keeps the browser behaviour: no swipe navigation, no
   ;; default context menu (the product's own menu stays its own business).
   (unless devtools?
-    (when (and webkit_web_view_get_settings webkit_settings_set_enable_back_forward_navigation_gestures)
-      (webkit_settings_set_enable_back_forward_navigation_gestures (webkit_web_view_get_settings webview)
-                                                                   #f))
+    (when (and webkit_web_view_get_settings
+               webkit_settings_set_enable_back_forward_navigation_gestures)
+      (webkit_settings_set_enable_back_forward_navigation_gestures
+       (webkit_web_view_get_settings webview)
+       #f))
     (when g_signal_connect_data
       (define suppress-menu
         (function-ptr (lambda (_view _menu _event _hit _user) #t)
@@ -785,7 +783,9 @@
   (and webkit_web_view_evaluate_javascript
        (lin:webview-deliver-queue wv)
        (not (unbox (lin:webview-closed?-box wv)))
-       (begin (async-channel-put (lin:webview-deliver-queue wv) (cons 'eval script)) #t)))
+       (begin
+         (async-channel-put (lin:webview-deliver-queue wv) (cons 'eval script))
+         #t)))
 
 (define (set-size! wv width height)
   ((or gtk_window_resize gtk_window_set_default_size) (lin:webview-window wv) width height))
