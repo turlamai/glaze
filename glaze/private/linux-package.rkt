@@ -101,45 +101,46 @@
     (unless (artifact? entry)
       (copy-directory/files (build-path dist entry) (build-path lib-dir entry))))
   (define exe (build-path lib-dir "bin" app-name))
-  (and (file-exists? exe)
-       (let ()
-         (define bin-dir (build-path root "usr" "bin"))
-         (make-directory* bin-dir)
-         (define wrapper (build-path bin-dir app-name))
-         (call-with-output-file
-          wrapper
-          (lambda (out) (fprintf out "#!/bin/sh\nexec /usr/lib/~a/bin/~a \"$@\"\n" app-name app-name))
-          #:exists 'replace)
-         (set-executable-mode! wrapper)
-         ;; The shipped agent CLI (build-app names it <app>-cli) rides in the
-         ;; runtime tree; give it a /usr/bin wrapper so it is on PATH like the
-         ;; app. Only present when the dist actually carries one.
-         (define cli-name (string-append app-name "-cli"))
-         (define cli-exe (build-path lib-dir "bin" cli-name))
-         (when (file-exists? cli-exe)
-           (define cli-wrapper (build-path bin-dir cli-name))
-           (call-with-output-file
-            cli-wrapper
-            (lambda (out) (fprintf out "#!/bin/sh\nexec /usr/lib/~a/bin/~a \"$@\"\n" app-name cli-name))
-            #:exists 'replace)
-           (set-executable-mode! cli-wrapper))
-         (define apps-dir (build-path root "usr" "share" "applications"))
-         (make-directory* apps-dir)
-         (call-with-output-file
-          (build-path apps-dir (string-append app-name ".desktop"))
-          (lambda (out) (display (desktop-entry app-name (sanitize-package-name app-name)) out))
-          #:exists 'replace)
-         (define icon-rel (linux-icon-rel-path app-name icon-path))
-         (define icon-abs (build-path root icon-rel))
-         (make-directory* (path-only icon-abs))
-         (call-with-output-file icon-abs
-                                (lambda (out)
-                                  (write-bytes (if (and icon-path (file-exists? icon-path))
-                                                   (file->bytes icon-path)
-                                                   (icon-png-bytes))
-                                               out))
-                                #:exists 'replace)
-         root)))
+  (and
+   (file-exists? exe)
+   (let ()
+     (define bin-dir (build-path root "usr" "bin"))
+     (make-directory* bin-dir)
+     (define wrapper (build-path bin-dir app-name))
+     (call-with-output-file
+      wrapper
+      (lambda (out) (fprintf out "#!/bin/sh\nexec /usr/lib/~a/bin/~a \"$@\"\n" app-name app-name))
+      #:exists 'replace)
+     (set-executable-mode! wrapper)
+     ;; The shipped agent CLI (build-app names it <app>-cli) rides in the
+     ;; runtime tree; give it a /usr/bin wrapper so it is on PATH like the
+     ;; app. Only present when the dist actually carries one.
+     (define cli-name (string-append app-name "-cli"))
+     (define cli-exe (build-path lib-dir "bin" cli-name))
+     (when (file-exists? cli-exe)
+       (define cli-wrapper (build-path bin-dir cli-name))
+       (call-with-output-file
+        cli-wrapper
+        (lambda (out) (fprintf out "#!/bin/sh\nexec /usr/lib/~a/bin/~a \"$@\"\n" app-name cli-name))
+        #:exists 'replace)
+       (set-executable-mode! cli-wrapper))
+     (define apps-dir (build-path root "usr" "share" "applications"))
+     (make-directory* apps-dir)
+     (call-with-output-file (build-path apps-dir (string-append app-name ".desktop"))
+                            (lambda (out)
+                              (display (desktop-entry app-name (sanitize-package-name app-name)) out))
+                            #:exists 'replace)
+     (define icon-rel (linux-icon-rel-path app-name icon-path))
+     (define icon-abs (build-path root icon-rel))
+     (make-directory* (path-only icon-abs))
+     (call-with-output-file icon-abs
+                            (lambda (out)
+                              (write-bytes (if (and icon-path (file-exists? icon-path))
+                                               (file->bytes icon-path)
+                                               (icon-png-bytes))
+                                           out))
+                            #:exists 'replace)
+     root)))
 
 ;; ---- format builders (each degrades to #f) ----
 
@@ -176,54 +177,54 @@
                                         (exn-message e))
                                #f)])
     (define rpmbuild (find-executable-path "rpmbuild" #f))
-    (and
-     rpmbuild
-     (let ()
-       (define root (linux-staging-tree dist app-name icon-path))
-       (and root
-            (dynamic-wind
-             (lambda () (void))
-             (lambda ()
-               (define top (make-temporary-file "glaze-rpm-~a" 'directory))
-               (for ([sub (in-list '("BUILD" "RPMS" "SOURCES" "SPECS" "SRPMS"))])
-                 (make-directory* (build-path top sub)))
-               (define spec-path (build-path top "SPECS" (string-append app-name ".spec")))
-               (call-with-output-file
-                spec-path
-                (lambda (out)
-                  (display
-                   (rpm-spec app-name
-                             version
-                             publisher
-                             root
-                             (linux-icon-bucket app-name icon-path)
-                             #:extra-bin
-                             (if (file-exists? (build-path root "usr" "bin" (string-append app-name "-cli")))
-                                 (list (string-append app-name "-cli"))
-                                 '()))
-                   out))
-                #:exists 'replace)
-               (define ok?
-                 (run rpmbuild
-                      "-bb"
-                      (path->string spec-path)
-                      "--define"
-                      (string-append "_topdir " (path->string top))))
-               (define rpm-path (build-path dist (string-append app-name ".rpm")))
-               (when ok?
-                 (define candidate
-                   (let loop ([dir (build-path top "RPMS")])
-                     (append-map (lambda (entry)
-                                   (define full (build-path dir entry))
-                                   (cond
-                                     [(directory-exists? full) (loop full)]
-                                     [(string-suffix? (path->string entry) ".rpm") (list full)]
-                                     [else '()]))
-                                 (directory-list dir))))
-                 (when (pair? candidate)
-                   (copy-file (first candidate) rpm-path #t)))
-               (and (file-exists? rpm-path) rpm-path))
-             (lambda () (delete-tree-quietly! root))))))))
+    (and rpmbuild
+         (let ()
+           (define root (linux-staging-tree dist app-name icon-path))
+           (and root
+                (dynamic-wind
+                 (lambda () (void))
+                 (lambda ()
+                   (define top (make-temporary-file "glaze-rpm-~a" 'directory))
+                   (for ([sub (in-list '("BUILD" "RPMS" "SOURCES" "SPECS" "SRPMS"))])
+                     (make-directory* (build-path top sub)))
+                   (define spec-path (build-path top "SPECS" (string-append app-name ".spec")))
+                   (call-with-output-file
+                    spec-path
+                    (lambda (out)
+                      (display
+                       (rpm-spec app-name
+                                 version
+                                 publisher
+                                 root
+                                 (linux-icon-bucket app-name icon-path)
+                                 #:extra-bin
+                                 (if (file-exists?
+                                      (build-path root "usr" "bin" (string-append app-name "-cli")))
+                                     (list (string-append app-name "-cli"))
+                                     '()))
+                       out))
+                    #:exists 'replace)
+                   (define ok?
+                     (run rpmbuild
+                          "-bb"
+                          (path->string spec-path)
+                          "--define"
+                          (string-append "_topdir " (path->string top))))
+                   (define rpm-path (build-path dist (string-append app-name ".rpm")))
+                   (when ok?
+                     (define candidate
+                       (let loop ([dir (build-path top "RPMS")])
+                         (append-map (lambda (entry)
+                                       (define full (build-path dir entry))
+                                       (cond
+                                         [(directory-exists? full) (loop full)]
+                                         [(string-suffix? (path->string entry) ".rpm") (list full)]
+                                         [else '()]))
+                                     (directory-list dir))))
+                     (when (pair? candidate)
+                       (copy-file (first candidate) rpm-path #t)))
+                   (and (file-exists? rpm-path) rpm-path))
+                 (lambda () (delete-tree-quietly! root))))))))
 
 (define (linux-appimage! dist app-name [icon-path #f])
   (with-handlers ([exn:fail? (lambda (e)

@@ -156,14 +156,15 @@
   (when (directory-exists? macos-dir)
     (for ([p (in-directory macos-dir)]
           #:when (and (file-exists? p) (not (equal? p main-exe))))
-      (file-or-directory-permissions
-       p
-       (bitwise-ior (file-or-directory-permissions p 'bits) user-write-bit))
+      (file-or-directory-permissions p
+                                     (bitwise-ior (file-or-directory-permissions p 'bits)
+                                                  user-write-bit))
       (apply system*/exit-code
              codesign
              (append common-args
                      (if effective-entitlements-path
-                         (list "--entitlements" (path->string (path->complete-path effective-entitlements-path)))
+                         (list "--entitlements"
+                               (path->string (path->complete-path effective-entitlements-path)))
                          '())
                      (list (path->string p))))))
   ;; 2. the bundle itself: signs the main executable and seals resources.

@@ -293,8 +293,7 @@
    (lambda ()
      (define bin (build-path dist "bin"))
      (make-directory* bin)
-     (call-with-output-file (build-path bin "CliApp")
-                            (lambda (out) (display "#!/bin/sh\n" out)))
+     (call-with-output-file (build-path bin "CliApp") (lambda (out) (display "#!/bin/sh\n" out)))
      (define (touch name)
        (call-with-output-file (build-path bin name) (lambda (out) (display "#!/bin/sh\n" out))))
      (define plain (linux-staging-tree dist "CliApp"))
@@ -308,9 +307,9 @@
                  "the CLI wrapper targets the staged runtime tree")
      (check-true (file-exists? (build-path with-cli "usr" "lib" "CliApp" "bin" "CliApp-cli"))
                  "the CLI executable itself is staged in the runtime tree")
-     (check-true (string-contains? (rpm-spec "CliApp" "1.0.0" "Pub" with-cli "64x64"
-                                            #:extra-bin '("CliApp-cli"))
-                                   "/usr/bin/CliApp-cli")
-                 "the rpm %files list names the CLI wrapper")
+     (check-true
+      (string-contains? (rpm-spec "CliApp" "1.0.0" "Pub" with-cli "64x64" #:extra-bin '("CliApp-cli"))
+                        "/usr/bin/CliApp-cli")
+      "the rpm %files list names the CLI wrapper")
      (delete-directory/files with-cli))
    (lambda () (delete-directory/files dist))))

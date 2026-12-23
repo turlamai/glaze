@@ -47,18 +47,20 @@
 
 (test-case "the shipped CLI lands beside the app executable"
   (define temp-dir (make-temporary-file "glaze-cli-dest-~a" 'directory))
-  (dynamic-wind
-   void
-   (lambda ()
-     (define os (system-type 'os))
-     (define app-name (if (eq? os 'windows) "Demo.exe" "Demo"))
-     (define cli-name (if (eq? os 'windows) "Demo-cli.exe" "Demo-cli"))
-     (define bin (if (eq? os 'windows) temp-dir (build-path temp-dir "bin")))
-     (make-directory* bin)
-     (call-with-output-file (build-path bin app-name) (lambda (out) (display "exe" out)))
-     (check-equal? (cli-exe-name "Demo") "Demo-cli")
-     (check-equal? (cli-exe-dest temp-dir "Demo" os)
-                   (if (eq? os 'macosx)
-                       (build-path temp-dir "Demo.app" "Contents" "MacOS" "Demo-cli")
-                       (build-path bin cli-name))))
-   (lambda () (delete-directory/files temp-dir))))
+  (dynamic-wind void
+                (lambda ()
+                  (define os (system-type 'os))
+                  (define app-name (if (eq? os 'windows) "Demo.exe" "Demo"))
+                  (define cli-name (if (eq? os 'windows) "Demo-cli.exe" "Demo-cli"))
+                  (define bin
+                    (if (eq? os 'windows)
+                        temp-dir
+                        (build-path temp-dir "bin")))
+                  (make-directory* bin)
+                  (call-with-output-file (build-path bin app-name) (lambda (out) (display "exe" out)))
+                  (check-equal? (cli-exe-name "Demo") "Demo-cli")
+                  (check-equal? (cli-exe-dest temp-dir "Demo" os)
+                                (if (eq? os 'macosx)
+                                    (build-path temp-dir "Demo.app" "Contents" "MacOS" "Demo-cli")
+                                    (build-path bin cli-name))))
+                (lambda () (delete-directory/files temp-dir))))

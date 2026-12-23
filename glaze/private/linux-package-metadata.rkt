@@ -94,8 +94,12 @@
 
 ;; `extra-bin` lists additional staged /usr/bin names (the shipped agent
 ;; CLI wrapper); each must exist in the staging tree or rpmbuild fails.
-(define (rpm-spec app-name version publisher staging-root [icon-bucket "64x64"]
-                 #:extra-bin [extra-bin '()])
+(define (rpm-spec app-name
+                  version
+                  publisher
+                  staging-root
+                  [icon-bucket "64x64"]
+                  #:extra-bin [extra-bin '()])
   (format #<<SPECEOF
 Name: ~a
 Version: ~a
