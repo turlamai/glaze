@@ -966,8 +966,7 @@
   (bytes #xac #x3a #xcb #x11 #xc8 #x9b #xb8 #x43 #x83 #xbf #xf4 #x07 #x53 #x71 #x4f #x87))
 
 (define (put-com-bool! obj index value)
-  ((cast (vtfn obj index) _fpointer (_fun _pointer _int32 -> _int32))
-   obj (if value 1 0)))
+  ((cast (vtfn obj index) _fpointer (_fun _pointer _int32 -> _int32)) obj (if value 1 0)))
 
 (define (apply-shell-defaults! cwv devtools?)
   (define-values (hr settings) (call-with-out cwv 3))
@@ -985,12 +984,11 @@
                 (_fun _pointer _bytes (p : (_ptr o _pointer)) -> (r : _int32) -> (values r p))))
         (define-values (hr6 settings6) (qi settings IID-Settings6))
         (unless (or (negative? hr6) (not settings6))
-          (dynamic-wind
-           void
-           (lambda ()
-             (put-com-bool! settings6 30 devtools?) ; IsPinchZoomEnabled
-             (put-com-bool! settings6 32 devtools?)) ; IsSwipeNavigationEnabled
-           (lambda () (release-com! settings6)))))
+          (dynamic-wind void
+                        (lambda ()
+                          (put-com-bool! settings6 30 devtools?) ; IsPinchZoomEnabled
+                          (put-com-bool! settings6 32 devtools?)) ; IsSwipeNavigationEnabled
+                        (lambda () (release-com! settings6)))))
       (lambda () (release-com! settings)))]))
 
 (define (cwv-getter idx) ; LPCWSTR-returning getters (get_Source / get_DocumentTitle)
