@@ -37,7 +37,12 @@
   (check-equal? (take parsed 8) '("Demo" "1.2.3" #f "app.rkt" "release" #t #t #f))
   (check-equal? (list-ref parsed 12) '("demo" "demo-secure"))
   (check-equal? (list-ref parsed 13) "Acme")
-  (check-equal? (list-ref parsed 14) "com.acme.demo"))
+  (check-equal? (list-ref parsed 14) "com.acme.demo")
+  (check-equal? (list-ref parsed 15) #f "no --cli flag means no shipped CLI")
+  (define with-cli
+    (call-with-values (lambda () (parse-build-opts '("--cli" "cli.rkt" "--name" "Demo"))) list))
+  (check-equal? (list-ref with-cli 15) "cli.rkt")
+  (check-equal? (list-ref with-cli 0) "Demo" "--cli does not disturb the positional options"))
 
 (test-case "init owns one internally consistent project template"
   (define root (make-temporary-file "glaze-init-boundary-~a" 'directory))

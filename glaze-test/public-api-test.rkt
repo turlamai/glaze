@@ -249,6 +249,8 @@
                                             tray-supported?
                                             tray?))
     (glaze/distribution (build-app channel-accepts-version?
+                                   cli-exe-dest
+                                   cli-exe-name
                                    deb-arch-name
                                    deb-control
                                    default-entry-template

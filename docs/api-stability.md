@@ -282,6 +282,8 @@ platforms degrade to an inert stub, never a startup failure.
 |---|---|---|
 | `build-app` | stable | |
 | `channel-accepts-version?` | stable | |
+| `cli-exe-dest` | expert | where `build-app #:cli` places the shipped CLI |
+| `cli-exe-name` | expert | shipped CLI executable name |
 | `deb-arch-name` | expert | |
 | `deb-control` | expert | |
 | `default-entry-template` | expert | entry-generation customization |

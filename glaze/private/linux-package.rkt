@@ -111,6 +111,18 @@
           (lambda (out) (fprintf out "#!/bin/sh\nexec /usr/lib/~a/bin/~a \"$@\"\n" app-name app-name))
           #:exists 'replace)
          (set-executable-mode! wrapper)
+         ;; The shipped agent CLI (build-app names it <app>-cli) rides in the
+         ;; runtime tree; give it a /usr/bin wrapper so it is on PATH like the
+         ;; app. Only present when the dist actually carries one.
+         (define cli-name (string-append app-name "-cli"))
+         (define cli-exe (build-path lib-dir "bin" cli-name))
+         (when (file-exists? cli-exe)
+           (define cli-wrapper (build-path bin-dir cli-name))
+           (call-with-output-file
+            cli-wrapper
+            (lambda (out) (fprintf out "#!/bin/sh\nexec /usr/lib/~a/bin/~a \"$@\"\n" app-name cli-name))
+            #:exists 'replace)
+           (set-executable-mode! cli-wrapper))
          (define apps-dir (build-path root "usr" "share" "applications"))
          (make-directory* apps-dir)
          (call-with-output-file
@@ -180,7 +192,15 @@
                 spec-path
                 (lambda (out)
                   (display
-                   (rpm-spec app-name version publisher root (linux-icon-bucket app-name icon-path))
+                   (rpm-spec app-name
+                             version
+                             publisher
+                             root
+                             (linux-icon-bucket app-name icon-path)
+                             #:extra-bin
+                             (if (file-exists? (build-path root "usr" "bin" (string-append app-name "-cli")))
+                                 (list (string-append app-name "-cli"))
+                                 '()))
                    out))
                 #:exists 'replace)
                (define ok?

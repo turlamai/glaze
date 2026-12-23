@@ -59,6 +59,7 @@
   (displayln "  --entry <path>       entry file (default: main.rkt)")
   (displayln "  --out <dir>          output directory (default: dist)")
   (displayln "  --embed-dlls         Windows: embed DLLs into a single .exe")
+  (displayln "  --cli <path>         agent CLI entry, shipped as <name>-cli beside the app")
   (displayln "  --installer          Also build a platform installer (msi/dmg/AppImage);")
   (displayln "                       falls back to zip/tar.gz when the toolchain is absent")
   (displayln "  --sign <id>          Code-sign the app (macOS: codesign identity, \"-\" =")

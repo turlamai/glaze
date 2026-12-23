@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `raco glaze build --cli <path>` (`build-app #:cli`): the product's agent CLI
+  ships inside the release. It is built as a second standalone executable named
+  `<name>-cli` and placed beside the app executable — top level of the dist on
+  Windows, `bin/` on Linux plus a `/usr/bin/<name>-cli` wrapper in deb, rpm and
+  AppImage packages, inside the `.app` bundle on macOS — so every installer
+  format and archive carries it. Windows signing covers the CLI executable
+  explicitly; macOS bundle signing signs it with the main executable's
+  entitlements before sealing the bundle. Only the executable moves into the
+  dist, so a CLI entry must not depend on `define-runtime-path` files.
+  `cli-exe-name` and `cli-exe-dest` are the expert-level helpers behind it.
+
 ### Fixed
 
 - Windows: `#:appearance 'system` now follows the user's "apps use light
