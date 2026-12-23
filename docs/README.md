@@ -30,6 +30,7 @@ This directory has one owner for each durable decision. New documents must link 
 - [Runtime limits](runtime-limits.md): request-body, timeout, redirect, output, row, history and process defaults, and where each can be changed.
 - [Releasing](RELEASING.md): framework release procedure and provenance requirements.
 - [Performance baseline](benchmarks.md): what the framework measures, the recorded baseline, and the honesty rules for comparing results.
+- [Platform pitfalls](platform-pitfalls.md): native host failure modes (WebView, tray, dialogs, packaging), the local HTTP adapter hardening rules, and the CLI surface contract.
 
 The generated HTML site under `docs/index.html` is product-facing material. The Racket API reference lives under `glaze-doc/scribblings/`. Durable engineering decisions belong in the Markdown owners above, then user-facing material should link to or summarize them.
 

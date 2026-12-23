@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Reduce root `AGENTS.md` to the family library skeleton (positioning,
+  source map, required validation, invariants, family contracts, current
+  decisions). Native-host pitfalls, packaging rules, local HTTP hardening
+  and the CLI surface contract move to `docs/platform-pitfalls.md` (#267).
+
 - Require a first-class signed component (`app`, `cli`, or `tool`) on every
   update artifact. Reject missing components and duplicate artifact identities.
   Release verification now uses `platform:arch:installer:component` targets.
