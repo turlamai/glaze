@@ -7,6 +7,102 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows: `#:appearance 'system` now follows the user's "apps use light
+  theme" setting for the title bar. It used to request the dark caption
+  unconditionally, which produced a dark title bar over a light page (or
+  a light title bar over a dark page when the page pinned its own theme)
+  on light-mode systems. The preference is re-read on every system theme
+  change while the window is open.
+
+### Changed
+
+- Reduce root `AGENTS.md` to the family library skeleton (positioning,
+  source map, required validation, invariants, family contracts, current
+  decisions). Native-host pitfalls, packaging rules, local HTTP hardening
+  and the CLI surface contract move to `docs/platform-pitfalls.md` (#267).
+
+- Require a first-class signed component (`app`, `cli`, or `tool`) on every
+  update artifact. Reject missing components and duplicate artifact identities.
+  Release verification now uses `platform:arch:installer:component` targets.
+  This intentionally replaces the pre-1.0 artifact constructor and feed contract;
+  no compatibility shim is provided.
+
+### Added
+
+- Select the signed update artifact by installed package format with optional
+  `select-update #:installer`, without falling back to a different format.
+- Delegate artifact and manifest HTTPS transport to Waybill, with bounded
+  connection, stall and total deadlines, scoped CA trust and cancellation.
+  Artifact transfers report cumulative progress and publish only verified
+  bytes. Keep Glaze's existing schema-1 signature and key-ID checks.
+
+- Add experimental `glaze/managed-update`: single-operation asynchronous
+  signed update checks and downloads, immutable status, scoped cancellation,
+  configurable transfer limits and bounded waiting.
+- Add experimental `glaze/update-transaction` for explicitly authorized,
+  authenticated unmanaged single-file updates through Waybill. Reject
+  rollback-disallowed feeds; keep restart failure distinct from precommit
+  rollback. Native installer and directory migration remain separate gates.
+- Raise the Waybill dependency floor to the catalog-qualified 0.4.2
+  maintenance release. Its transfer and installation security fixes are
+  inherited rather than copied into Glaze.
+- Run the real HackDigest packaged consumer canary for runtime, build and
+  dependency changes in main-targeted PRs, not just workflow edits.
+
+### Fixed
+
+- Windows WebView2: retain owned COM interfaces explicitly and release them
+  in dependency order. Use shared callback vtables and reference-counted
+  handler retirement; free synchronous Win32 scratch allocations and avoid
+  one COM initialization reference per window.
+- Windows appearance: apply the requested page color scheme before initial
+  navigation when the runtime exposes the profile API. Refresh it after
+  system theme notifications and preserve title-bar-only fallback on
+  unsupported runtimes. Do not mutate an explicitly configured shared
+  WebView2 data directory's profile preference.
+- Windows startup cancellation: gate callbacks after a failed open, retire
+  late controller/environment completion ownership, and keep the
+  exceptional completion pump independent of the originating application
+  worker's custodian.
+- Windows close: save window geometry before native teardown and notify the
+  application after the teardown attempt. Serialize concurrent close
+  callers, avoid reentrant waits and report an interrupted owner without
+  blindly retrying native releases.
+- Application shutdown: stop admitting new window opens before draining
+  operations already admitted, taking the registered-window snapshot and
+  shutting down transports.
+
+### Runtime policy
+
+- Keep a single Windows STA initialization reference for the owning native
+  thread's lifetime; do not automatically call `CoUninitialize` when the
+  last window closes. Native interface and handler ownership must still
+  retire independently. See [runtime ownership](docs/architecture.md#windows-webview2-ownership)
+  for limits on interrupted teardown, indefinitely blocked owners and
+  explicit backend shutdown.
+
+## [0.20.0] - 2026-12-05
+
+### Runtime reliability fixes
+
+- Reject unsafe dot-only window-state identifiers and malformed persisted
+  JSON with trailing data.
+- Require an exact native-resource origin boundary and contain invalid
+  decoded path components without throwing through resource callbacks.
+- Release temporary Windows UTF-16 inputs after synchronous native calls,
+  including bridge messages, resource responses, navigation, window titles
+  and menu labels.
+- Scope Windows menu commands and native menu ownership to each window;
+  release replaced menus, preserve the installed menu after construction
+  failure, and cover replacement and multi-window isolation in native E2E.
+- Strengthen the Linux AppImage launch gate by observing the visible
+  native window and process liveness rather than requiring log output.
+- Verify each release asset against its original producer checksum before
+  publishing the final SHA256SUMS; test the verification gate in regular CI.
+
+
 - Reuse Keel 0.4 SemVer precedence (new minimum dependency); correct non-decimal prerelease identifier ordering, preserve Glaze update channels and the signed JSON format.
 
 - Security: verify signed update payload bytes and expected key ID before parsing manifest JSON; keep the unverified inspection API and v1 wire format unchanged.

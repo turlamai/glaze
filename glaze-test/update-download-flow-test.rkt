@@ -13,6 +13,7 @@
          racket/tcp
          rackunit
          glaze/signing
+         glaze/managed-update
          glaze/update)
 
 (define work (make-temporary-file "glaze-https-update-~a" 'directory))
@@ -114,7 +115,8 @@
                      (file-size archive)
                      'tar.gz
                      '()
-                     #f))
+                     #f
+                     'app))
   (define manifest
     (update-manifest "dev.glaze.test"
                      "2.0.0"
@@ -130,10 +132,6 @@
                          (lambda (out)
                            (write-signed-update-manifest manifest private-key "release-2026" out))
                          #:exists 'truncate/replace)
-
-  ;; Trust only the test CA for this process.
-  (putenv "SSL_CERT_FILE" (path->string ca-pem))
-  (putenv "SSL_CERT_DIR" (path->string work))
 
   (define-values (proc proc-in proc-out proc-err)
     (parameterize ([current-directory work])
@@ -184,23 +182,104 @@
                        "release-2026"
                        0
                        (* 1024 1024)))
+     (define manifest-url (format "https://localhost:~a/manifest.json" port))
      (define fetched
-       (fetch-update-manifest (format "https://localhost:~a/manifest.json" port)
+       (fetch-update-manifest manifest-url
                               public-key
-                              #:key-id "release-2026"))
+                              #:key-id "release-2026"
+                              #:trusted-ca-file ca-pem))
+     (check-equal? fetched manifest)
+     (check-exn #rx"unexpected key"
+                (lambda ()
+                  (fetch-update-manifest manifest-url
+                                         public-key
+                                         #:key-id "wrong-key"
+                                         #:trusted-ca-file ca-pem)))
+     (check-exn
+      #rx"byte limit"
+      (lambda ()
+        (fetch-update-manifest manifest-url public-key #:maximum-bytes 1 #:trusted-ca-file ca-pem)))
+     (define manifest-cancel (make-semaphore 1))
+     (check-exn #rx"cancelled"
+                (lambda ()
+                  (fetch-update-manifest manifest-url
+                                         public-key
+                                         #:cancel-evt (semaphore-peek-evt manifest-cancel)
+                                         #:trusted-ca-file ca-pem)))
      (define candidate (select-update config fetched))
      (check-true (update-candidate? candidate) "the HTTPS manifest selects N+1")
 
      (define downloaded (build-path work "downloaded.tar.gz"))
-     (check-equal? (download-update config candidate downloaded) downloaded)
+     (define progress '())
+     (check-equal? (download-update config
+                                    candidate
+                                    downloaded
+                                    #:trusted-ca-file ca-pem
+                                    #:progress (lambda (n) (set! progress (cons n progress))))
+                   downloaded)
      (check-equal? (file-size downloaded) (file-size archive))
+     (check-equal? (car progress) (file-size archive))
+     (check-equal? (car (reverse progress)) 0)
+
+     ;; Cancel while transferring; retain the previously verified destination.
+     (define cancel (make-semaphore 0))
+     (define original (file->bytes downloaded))
+     (check-exn #rx"cancelled"
+                (lambda ()
+                  (download-update config
+                                   candidate
+                                   downloaded
+                                   #:trusted-ca-file ca-pem
+                                   #:cancel-evt (semaphore-peek-evt cancel)
+                                   #:progress (lambda (_) (semaphore-post cancel)))))
+     (check-equal? (file->bytes downloaded) original)
+     (check-exn #rx"progress failed"
+                (lambda ()
+                  (download-update config
+                                   candidate
+                                   downloaded
+                                   #:trusted-ca-file ca-pem
+                                   #:progress (lambda (_) (error 'test "progress failed")))))
+     (check-equal? (file->bytes downloaded) original)
+     (check-false (for/or ([entry (in-list (directory-list work))])
+                    (regexp-match? #rx"^waybill-download-" (path->string entry))))
+
+     ;; Exercise the production controller, not its headless test seams:
+     ;; real signed metadata, real TLS, real artifact publication.
+     (define managed-path (build-path work "managed.tar.gz"))
+     (define updater
+       (make-managed-updater config
+                             manifest-url
+                             managed-path
+                             #:installer 'tar.gz
+                             #:trusted-ca-file ca-pem))
+     (managed-updater-start-check! updater)
+     (check-true (managed-updater-wait updater 40))
+     (check-equal? (hash-ref (managed-updater-state updater) 'phase) "available")
+     (managed-updater-start-download! updater)
+     (check-true (managed-updater-wait updater 40))
+     (define managed-state (managed-updater-state updater))
+     (check-equal? (hash-ref managed-state 'phase) "downloaded")
+     (check-equal? (hash-ref managed-state 'percent) 100)
+     (check-equal? (hash-ref managed-state 'downloadedPath) (path->string managed-path))
+     (check-equal? (file->bytes managed-path) original)
 
      ;; Corrupting the served bytes must fail the digest check.
      (define bytes (file->bytes archive))
      (bytes-set! bytes 10 (bitwise-xor 255 (bytes-ref bytes 10)))
      (call-with-output-file archive (lambda (out) (write-bytes bytes out)) #:exists 'truncate/replace)
-     (check-exn #rx"download SHA-256 does not match"
-                (lambda () (download-update config candidate (build-path work "bad.tar.gz"))))
+     (check-exn
+      #rx"download SHA-256 does not match"
+      (lambda ()
+        (download-update config candidate (build-path work "bad.tar.gz") #:trusted-ca-file ca-pem)))
+     (check-false (file-exists? (build-path work "bad.tar.gz")))
+
+     ;; A corrupt retry must not overwrite the already verified artifact.
+     (managed-updater-start-download! updater)
+     (check-true (managed-updater-wait updater 40))
+     (check-equal? (hash-ref (managed-updater-state updater) 'phase) "error")
+     (check-false (hash-ref (managed-updater-state updater) 'downloadedPath))
+     (check-equal? (file->bytes managed-path) original)
 
      ;; Install the verified copy (download-update verified it).
      (define extract (build-path work "extract"))

@@ -24,6 +24,12 @@
 (check-true (channel-accepts-version? 'dev "1.0.0-1i"))
 (check-exn exn:fail:contract? (lambda () (channel-accepts-version? 'dev "1.0")))
 
+;; Reject insecure or ambiguous endpoints before opening a connection.
+(for ([url (in-list '("http://example.invalid/feed" "https://user@example.invalid/feed"
+                                                    "https:///feed"
+                                                    "relative/feed"))])
+  (check-exn exn:fail:contract? (lambda () (fetch-update-manifest url #f))))
+
 (define work (make-temporary-file "glaze-update-~a" 'directory))
 (define artifact-file (build-path work "app.bin"))
 (define target-file (build-path work "installed.bin"))
@@ -51,7 +57,8 @@
                       4
                       'msi
                       '("/quiet")
-                      #f))
+                      #f
+                      'app))
    (define manifest
      (update-manifest "dev.glaze.test"
                       "1.2.0"
@@ -79,6 +86,31 @@
                      (* 1024 1024)))
    (define candidate (select-update config manifest))
    (check-true (update-candidate? candidate))
+   ;; A known installation format must not fall back to another format.
+   (define portable (struct-copy update-artifact artifact [installer 'zip]))
+   (define wrong-arch (struct-copy update-artifact artifact [architecture 'arm64]))
+   (define multi
+     (struct-copy update-manifest manifest [artifacts (list portable wrong-arch artifact)]))
+   (define multi-roundtrip (payload-bytes->update-manifest (update-manifest->payload-bytes multi)))
+   (check-equal? multi-roundtrip multi)
+   (check-equal? (update-candidate-artifact (select-update config multi-roundtrip #:installer 'msi))
+                 artifact)
+   (check-exn #rx"ambiguous artifact selection" (lambda () (select-update config multi)))
+   (check-exn
+    #rx"ambiguous artifact selection"
+    (lambda ()
+      (select-update
+       config
+       (struct-copy update-manifest multi [artifacts (reverse (update-manifest-artifacts multi))]))))
+   (check-equal? (update-candidate-artifact (select-update config multi #:installer 'msi)) artifact)
+   (check-equal? (update-candidate-artifact (select-update config multi #:installer 'zip)) portable)
+   (check-false (select-update config multi #:installer 'nsis))
+   (check-false (select-update config
+                               (struct-copy update-manifest manifest [artifacts (list wrong-arch)])
+                               #:installer 'msi))
+   (check-false
+    (select-update config (struct-copy update-manifest multi [rollout 0]) #:installer 'msi))
+   (check-exn exn:fail:contract? (lambda () (select-update config multi #:installer "msi")))
    (check-false (select-update (struct-copy updater-config config [current-version "1.2.0"])
                                manifest))
    (check-false (select-update (struct-copy updater-config config [rollout-bucket 75])

@@ -20,6 +20,8 @@
     ;; The floor is the lowest version this suite actually covers; raise
     ;; it in the same CHANGELOG entry that raises the tested version.
     ["keel" #:version "0.4"]
+    ;; Qualified shared transfer and installation baseline (Catalog 0.4.2).
+    ["waybill" #:version "0.4.2"]
     ;; Update verification uses the pure Ed25519 backend, so installed apps
     ;; do not need the OpenSSL 3 CLI; signing/keygen still use it.
     ["ed25519" #:version "0.1"]
@@ -37,8 +39,8 @@
 
 ;; NOTE: Racket's `valid-version?` rejects a trailing ".0" component
 ;; ("0.8.0" is invalid; "0.8" is the same release).
-(define version "0.19")
-(define release-version "0.19.0")
+(define version "0.20")
+(define release-version "0.20.0")
 
 ;; `raco test --package` otherwise executes every backend implementation as a
 ;; standalone test module. The dispatcher and platform CI exercise these

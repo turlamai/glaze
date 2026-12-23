@@ -6,6 +6,8 @@
 
 A Glaze application keeps business logic and privileged capabilities in Racket while rendering its interface with HTML, CSS, and JavaScript inside the operating system WebView. Windows uses WebView2, macOS uses WKWebView, and Linux uses WebKitGTK.
 
+Glaze targets Windows, macOS, and Linux desktops for the lifetime of the framework. Mobile targets, mobile runtime adapters, and abstractions solely for mobile compatibility are outside this boundary. Native host extensions serve desktop windowing and system integration while the application UI stays in the system WebView.
+
 The approved production shape is `run-app #:transport 'native`. Frontend resources come from a controlled application origin and commands travel through the GLZ1 message handler. The page does not receive a loopback TCP port or an API token. Each window owns a transport identity and capability authority. During the 0.x compatibility window, `run-app` still defaults to `http`; packaged products must opt into native transport until the 1.0 gate changes that default. HTTP/SSE remains valuable for hot reload, curl, isolated tests, and migration, but it is not the long-term packaged security boundary.
 
 ![Glaze architecture](glaze-architecture.svg)
@@ -15,6 +17,51 @@ The framework is intentionally GUI-first. Failure to initialize the native WebVi
 ## Runtime ownership
 
 `run-app` owns an application custodian and the lifecycle `starting → ready → running → stopping → stopped`. The application creates windows and transports under that ownership tree. Every thread, stream, timer, subprocess, database handle, and platform callback introduced by a framework service must have an explicit owner and deterministic shutdown path.
+
+### Windows WebView2 ownership
+
+The Windows backend acquires one STA initialization reference on its owning
+native thread, including when `CoInitialize` returns `S_FALSE`. Repeated
+window opens reuse that reference. A different native thread may not
+initialize the same backend. The current implementation intentionally keeps
+the reference for the native thread's lifetime; it does not call
+`CoUninitialize` on last-window close, at application shutdown, or from a
+native callback. This is a conservative process-hosting policy, not a
+general-purpose COM shutdown API. An explicit unload or host-managed
+apartment shutdown contract would require its own balanced initialization
+and teardown protocol.
+
+Window lifetime is separate from apartment lifetime. Each retained native
+interface and completion/event handler has explicit ownership. An activity
+token remains live until the corresponding native ownership is retired.
+The application window registry, a closed flag, and a zero activity count
+alone are not sufficient evidence that native dispatch is quiescent.
+
+For normal Windows close, save geometry while the HWND is valid, perform
+native teardown, publish the teardown-attempt completion, then notify the
+application. Competing non-callback close callers join the same attempt;
+same-owner reentry and native callbacks never block on it. A terminated
+close owner is reported rather than replaced by a caller that cannot know
+which foreign references have already been released. Completion of an
+attempt is not proof of success if native teardown raised.
+
+Stopping an application closes window-open admission before draining
+admitted operations and taking the registered-window snapshot. The
+transport stays alive during that drain. The exceptional late-completion
+pump has its own place-root custodian so the originating application worker
+can terminate without directly killing that pump. The pump stops when
+creation handlers retire; a never-completing native request conservatively
+retains ownership. This exception does not transfer all application
+workers or normal window pumps to the root custodian.
+
+The remaining limitations are explicit: a live but indefinitely blocked
+opening/closing owner may delay shutdown; forced termination can leave
+native ownership uncertain; cancellation tests do not establish strict
+post-custodian-shutdown callback timing. Do not use a timeout or empty
+registry as authorization for another native Release or apartment
+uninitialization. Future explicit backend shutdown needs a verified
+non-callback dispatch boundary, native-thread identity, no outstanding
+ownership, and native reopen/overlap/failure tests on x64 and ARM64.
 
 GLZ1 is the logical protocol independently of its carrier. It owns hello negotiation, request IDs, invoke/cancel, typed outcomes and errors, sequenced events, streaming frames, payload limits, and per-window authority. The native transport and HTTP adapter must call the same dispatch core; a carrier-specific code path must not reinterpret command semantics.
 

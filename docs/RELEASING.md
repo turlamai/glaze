@@ -22,8 +22,9 @@ gate the real assets before publishing them. After building the installers
 and signing the update manifest, run
 `raco glaze verify-release-assets <manifest.json> <release-dir> <public.pem>
 --base-url https://github.com/<owner>/<repo>/releases/download/v<version>
---key-id <id> --require <platform:arch:installer>... --json`. This offline
-gate authenticates the manifest, pins the GitHub base URL to the immutable
+--key-id <id> --require <platform:arch:installer:component>... --json`. This offline
+gate requires the full signed artifact identity (for example,
+`windows:x64:msi:app`), authenticates the manifest, pins the GitHub base URL to the immutable
 release tag (never `latest`), and checks that every signed asset exists as a
 regular file with the signed size and SHA-256, that its filename matches the
 installer kind, and that every required target is present. It needs no

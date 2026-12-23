@@ -5,9 +5,14 @@
 ;; Platform-specific elevation and process replacement stay in adapters;
 ;; the security-sensitive selection, verification, and rollback live here.
 
-(require json
+(require (only-in waybill
+                  verify-artifact!
+                  download-artifact!
+                  fetch-https-bytes
+                  exn:fail:waybill:transfer?
+                  exn:fail:waybill:transfer-reason)
+         json
          net/base64
-         net/http-client
          net/url
          racket/file
          racket/list
@@ -49,8 +54,13 @@
 
 (define update-manifest-schema-version 1)
 
-(struct update-artifact (platform architecture url sha256 size installer arguments signature)
+(struct update-artifact
+        (platform architecture url sha256 size installer arguments signature component)
   #:transparent)
+
+(define (component? value)
+  (and (memq value '(app cli tool)) #t))
+
 (struct update-manifest
         (application-id version
                         build
@@ -76,66 +86,14 @@
 (struct install-plan (candidate downloaded-path backup-path install restart rollback) #:transparent)
 
 ;; --------------------------------------------------------------------------
-;; Shared transport: user agent, redirect policy, bounded input. The signed
-;; manifest fetch and the artifact download both ride on this; there is no
-;; unsigned manifest path — a feed that glaze will act on is always
-;; Ed25519-verified first.
-
-(define updater-user-agent '("User-Agent: Glaze-Updater/1"))
-(define updater-max-redirects 10)
-(define redirect-statuses '(301 302 303 307 308))
-
-(define (status-code status who)
-  (define text (bytes->string/latin-1 status))
-  (define match (regexp-match #px"(?:^|[ ])([0-9]{3})(?:[ ]|$)" text))
-  (unless match
-    (error who "invalid HTTP status line: ~a" text))
-  (string->number (second match)))
-
-(define (response-header headers wanted)
-  (for/or ([line (in-list headers)])
-    (define text (bytes->string/latin-1 line))
-    (define separator
-      (for/or ([character (in-string text)]
-               [index (in-naturals)]
-               #:when (char=? character #\:))
-        index))
-    (and separator
-         (string-ci=? (substring text 0 separator) wanted)
-         (string-trim (substring text (add1 separator))))))
-
-(define (http-url? value)
+;; Waybill owns HTTPS transfer; Glaze retains signed metadata policy.
+(define (https-url? value)
   (and (string? value)
        (with-handlers ([exn:fail? (lambda (_) #f)])
          (define parsed (string->url value))
-         (and (member (string-downcase (or (url-scheme parsed) "")) '("http" "https"))
-              (non-empty-string? (url-host parsed))))))
-
-;; Return the response body after resolving redirects ourselves.  In
-;; particular, http-sendrecv/url does not follow the GitHub release aliases
-;; used by desktop updaters.  The caller owns the returned input port.
-(define (open-update-input url who #:https-only? [https-only? #f])
-  (let loop ([current-url url]
-             [remaining updater-max-redirects])
-    (unless (http-url? current-url)
-      (raise-arguments-error who "URL is not absolute HTTP(S)" "url" current-url))
-    (when (and https-only? (not (https-url? current-url)))
-      (raise-arguments-error who "redirect target must use HTTPS" "url" current-url))
-    (define-values (status headers input)
-      (http-sendrecv/url (string->url current-url) #:headers updater-user-agent))
-    (define code (status-code status who))
-    (define location (and (member code redirect-statuses) (response-header headers "Location")))
-    (cond
-      [location
-       (close-input-port input)
-       (when (zero? remaining)
-         (error who "too many redirects fetching ~a" url))
-       (define next-url (url->string (combine-url/relative (string->url current-url) location)))
-       (loop next-url (sub1 remaining))]
-      [(<= 200 code 299) input]
-      [else
-       (close-input-port input)
-       (error who "HTTP request failed with status ~a for ~a" code current-url)])))
+         (and (equal? (url-scheme parsed) "https")
+              (non-empty-string? (url-host parsed))
+              (not (url-user parsed))))))
 
 (define (verify-file-sha256 path expected-hex)
   (and (string? expected-hex)
@@ -204,7 +162,9 @@
           'arguments
           (update-artifact-arguments artifact)
           'signature
-          (or (update-artifact-signature artifact) 'null)))
+          (or (update-artifact-signature artifact) 'null)
+          'component
+          (symbol->string (update-artifact-component artifact))))
 
 (define (update-manifest->payload-bytes manifest)
   (unless (update-manifest? manifest)
@@ -253,22 +213,25 @@
                            "artifact signature must be null or base64 text"
                            "value"
                            signature))
-  (update-artifact (string->symbol (required value 'platform string? "string"))
-                   (string->symbol (required value 'architecture string? "string"))
-                   (required value
-                             'url
-                             (lambda (candidate)
-                               (and (string? candidate) (regexp-match? #px"^https://" candidate)))
-                             "HTTPS URL")
-                   (string-downcase sha256)
-                   (required value 'size exact-nonnegative-integer? "non-negative integer")
-                   (string->symbol (required value 'installer string? "string"))
-                   (required value
-                             'arguments
-                             (lambda (candidate) (and (list? candidate) (andmap string? candidate)))
-                             "array of strings")
-                   (and (not (eq? signature 'null)) signature)))
-
+  (update-artifact
+   (string->symbol (required value 'platform string? "string"))
+   (string->symbol (required value 'architecture string? "string"))
+   (required value
+             'url
+             (lambda (candidate) (and (string? candidate) (regexp-match? #px"^https://" candidate)))
+             "HTTPS URL")
+   (string-downcase sha256)
+   (required value 'size exact-nonnegative-integer? "non-negative integer")
+   (string->symbol (required value 'installer string? "string"))
+   (required value
+             'arguments
+             (lambda (candidate) (and (list? candidate) (andmap string? candidate)))
+             "array of strings")
+   (and (not (eq? signature 'null)) signature)
+   (string->symbol (required value
+                             'component
+                             (lambda (v) (and (string? v) (component? (string->symbol v))))
+                             "app, cli, or tool"))))
 (define (payload-bytes->update-manifest payload)
   (define value
     (with-handlers ([exn:fail? (lambda (error)
@@ -307,6 +270,16 @@
                            "previous_version must be null or SemVer"
                            "value"
                            previous))
+  (define artifacts (map jsexpr->artifact (required value 'artifacts list? "array")))
+  (define duplicate
+    (check-duplicates artifacts
+                      #:key (lambda (a)
+                              (list (update-artifact-platform a)
+                                    (update-artifact-architecture a)
+                                    (update-artifact-installer a)
+                                    (update-artifact-component a)))))
+  (when duplicate
+    (error 'payload-bytes->update-manifest "duplicate artifact identity"))
   (update-manifest
    (required value
              'application_id
@@ -329,7 +302,7 @@
              'rollout
              (lambda (candidate) (and (exact-integer? candidate) (<= 0 candidate 100)))
              "integer from 0 through 100")
-   (map jsexpr->artifact (required value 'artifacts list? "array"))))
+   artifacts))
 
 (define (bytes->base64-string value)
   (bytes->string/utf-8 (base64-encode value #"")))
@@ -406,43 +379,38 @@
 ;; --------------------------------------------------------------------------
 ;; Selection, bounded download, verification, and rollback orchestration
 
-(define (copy-limited! input output limit who)
-  (define buffer (make-bytes 65536))
-  (let loop ([total 0])
-    (define count (read-bytes-avail! buffer input))
-    (cond
-      [(eof-object? count) total]
-      [else
-       (define next (+ total count))
-       (when (> next limit)
-         (error who "response exceeds configured byte limit"))
-       (write-bytes buffer output 0 count)
-       (loop next)])))
-
-(define (https-url? value)
-  (and (http-url? value) (string-ci=? (url-scheme (string->url value)) "https")))
-
 (define (fetch-update-manifest manifest-url
                                public-key
                                #:key-id [key-id #f]
-                               #:maximum-bytes [maximum-bytes (* 1024 1024)])
+                               #:maximum-bytes [maximum-bytes (* 1024 1024)]
+                               #:connect-timeout-seconds [connect 10]
+                               #:stall-timeout-seconds [stall 10]
+                               #:total-timeout-seconds [total 30]
+                               #:cancel-evt [cancel-evt #f]
+                               #:trusted-ca-file [trusted-ca-file #f])
   (unless (https-url? manifest-url)
-    (raise-argument-error 'fetch-update-manifest "HTTPS URL string" manifest-url))
-  (define input (open-update-input manifest-url 'fetch-update-manifest #:https-only? #t))
-  (dynamic-wind void
-                (lambda ()
-                  (define output (open-output-bytes))
-                  (copy-limited! input output maximum-bytes 'fetch-update-manifest)
-                  (verify-signed-update-manifest (open-input-bytes (get-output-bytes output))
-                                                 public-key
-                                                 #:key-id key-id))
-                (lambda () (close-input-port input))))
+    (raise-argument-error 'fetch-update-manifest "HTTPS URL string without userinfo" manifest-url))
+  (define bytes
+    (fetch-https-bytes manifest-url
+                       #:maximum-bytes maximum-bytes
+                       #:connect-timeout-seconds connect
+                       #:stall-timeout-seconds stall
+                       #:total-timeout-seconds total
+                       #:cancel-evt cancel-evt
+                       #:trusted-ca-file trusted-ca-file))
+  ;; TLS authenticates the connection, not the release envelope. Retain
+  ;; Glaze's exact-payload Ed25519 verification before decoding metadata.
+  (verify-signed-update-manifest (open-input-bytes bytes) public-key #:key-id key-id))
 
-(define (select-update config manifest)
+(define (select-update config manifest #:installer [installer #f] #:component [component 'app])
   (unless (updater-config? config)
     (raise-argument-error 'select-update "updater-config?" config))
   (unless (update-manifest? manifest)
     (raise-argument-error 'select-update "update-manifest?" manifest))
+  (unless (or (not installer) (symbol? installer))
+    (raise-argument-error 'select-update "(or/c #f symbol?)" installer))
+  (unless (component? component)
+    (raise-argument-error 'select-update "(or/c 'app 'cli 'tool)" component))
   (cond
     [(not (string=? (updater-config-application-id config) (update-manifest-application-id manifest)))
      (error 'select-update "update manifest application identity mismatch")]
@@ -451,33 +419,34 @@
     [(semver<? (updater-config-current-version config) (update-manifest-minimum-version manifest)) #f]
     [(>= (updater-config-rollout-bucket config) (update-manifest-rollout manifest)) #f]
     [else
-     (define artifact
-       (for/first ([item (in-list (update-manifest-artifacts manifest))]
-                   #:when (and (eq? (update-artifact-platform item) (updater-config-platform config))
-                               (eq? (update-artifact-architecture item)
-                                    (updater-config-architecture config))))
+     (define matches
+       (for/list ([item (in-list (update-manifest-artifacts manifest))]
+                  #:when
+                  (and (eq? (update-artifact-platform item) (updater-config-platform config))
+                       (eq? (update-artifact-architecture item) (updater-config-architecture config))
+                       (or (not installer) (eq? (update-artifact-installer item) installer))
+                       (eq? (update-artifact-component item) component)))
          item))
-     (and artifact (update-candidate manifest artifact))]))
+     (cond
+       [(null? matches) #f]
+       [(null? (cdr matches)) (update-candidate manifest (car matches))]
+       [else (error 'select-update "ambiguous artifact selection; specify the installed format")])]))
 
-(define (verify-update-artifact! candidate path #:public-key [public-key #f])
-  (unless (update-candidate? candidate)
-    (raise-argument-error 'verify-update-artifact! "update-candidate?" candidate))
-  (define artifact (update-candidate-artifact candidate))
-  (unless (= (file-size path) (update-artifact-size artifact))
-    (raise-arguments-error 'verify-update-artifact!
-                           "download size does not match signed manifest"
-                           "expected"
-                           (update-artifact-size artifact)
-                           "actual"
-                           (file-size path)))
-  (define actual (string-downcase (sha256-file path)))
-  (unless (string=? actual (update-artifact-sha256 artifact))
-    (raise-arguments-error 'verify-update-artifact!
-                           "download SHA-256 does not match signed manifest"
-                           "expected"
-                           (update-artifact-sha256 artifact)
-                           "actual"
-                           actual))
+;; Retain the historical integrity diagnostics without matching Waybill's
+;; human-readable messages. Other transfer failures retain structured reasons.
+(define (with-update-integrity-errors thunk)
+  (with-handlers
+      ([exn:fail:waybill:transfer?
+        (lambda (e)
+          (case (exn:fail:waybill:transfer-reason e)
+            [(size-mismatch)
+             (error 'verify-update-artifact! "download size does not match signed manifest")]
+            [(digest-mismatch)
+             (error 'verify-update-artifact! "download SHA-256 does not match signed manifest")]
+            [else (raise e)]))])
+    (thunk)))
+
+(define (verify-artifact-signature! artifact path public-key)
   (when (update-artifact-signature artifact)
     (unless public-key
       (error 'verify-update-artifact! "artifact signature is present but no public key was supplied"))
@@ -488,34 +457,51 @@
       (error 'verify-update-artifact! "Ed25519 artifact signature verification failed")))
   path)
 
-(define (download-update config candidate destination)
+(define (verify-update-artifact! candidate path #:public-key [public-key #f])
+  (unless (update-candidate? candidate)
+    (raise-argument-error 'verify-update-artifact! "update-candidate?" candidate))
+  (define artifact (update-candidate-artifact candidate))
+  (with-update-integrity-errors
+   (lambda ()
+     (verify-artifact! path
+                       (update-artifact-size artifact)
+                       (update-artifact-sha256 artifact)
+                       #:validate (lambda (file)
+                                    (verify-artifact-signature! artifact file public-key))))))
+
+(define (download-update config
+                         candidate
+                         destination
+                         #:progress [progress void]
+                         #:cancel-evt [cancel-evt #f]
+                         #:connect-timeout-seconds [connect 10]
+                         #:stall-timeout-seconds [stall 60]
+                         #:total-timeout-seconds [total 1800]
+                         #:trusted-ca-file [trusted-ca-file #f])
+  (unless (and (procedure? progress) (procedure-arity-includes? progress 1))
+    (raise-argument-error 'download-update "procedure accepting one argument" progress))
   (define artifact (update-candidate-artifact candidate))
   (define maximum (updater-config-maximum-download-bytes config))
   (unless (https-url? (update-artifact-url artifact))
     (error 'download-update "signed artifact URL must use HTTPS"))
   (when (> (update-artifact-size artifact) maximum)
     (error 'download-update "signed artifact size exceeds configured download limit"))
-  (make-parent-directory* destination)
-  (define partial (path-add-extension destination #".partial"))
-  (when (file-exists? partial)
-    (delete-file partial))
-  (with-handlers ([exn:fail? (lambda (error)
-                               (when (file-exists? partial)
-                                 (delete-file partial))
-                               (raise error))])
-    (define input
-      (open-update-input (update-artifact-url artifact) 'download-update #:https-only? #t))
-    (dynamic-wind void
-                  (lambda ()
-                    (call-with-output-file partial
-                                           #:exists 'truncate/replace
-                                           #:mode 'binary
-                                           (lambda (output)
-                                             (copy-limited! input output maximum 'download-update))))
-                  (lambda () (close-input-port input)))
-    (verify-update-artifact! candidate partial #:public-key (updater-config-public-key config))
-    (rename-file-or-directory partial destination #t)
-    destination))
+  (with-update-integrity-errors
+   (lambda ()
+     (download-artifact!
+      (update-artifact-url artifact)
+      destination
+      #:size (update-artifact-size artifact)
+      #:sha256 (update-artifact-sha256 artifact)
+      #:maximum-bytes maximum
+      #:on-progress progress
+      #:cancel-evt cancel-evt
+      #:connect-timeout-seconds connect
+      #:stall-timeout-seconds stall
+      #:total-timeout-seconds total
+      #:trusted-ca-file trusted-ca-file
+      #:validate (lambda (file)
+                   (verify-artifact-signature! artifact file (updater-config-public-key config)))))))
 
 (define (make-install-plan candidate
                            downloaded-path

@@ -37,3 +37,30 @@
    (lambda ()
      (delete-directory/files root)
      (delete-file outside))))
+
+(test-case "native origin mapping requires an exact authority boundary"
+  (define origin (native-app-origin))
+  (for ([url (in-list '("glaze://app" "http://glaze.localhost"
+                                      "glaze://application/private.html"
+                                      "glaze://app.evil/private.html"
+                                      "glaze://app@evil/private.html"
+                                      "http://glaze.localhost.evil/private.html"
+                                      "http://glaze.localhost:8080/private.html"
+                                      "https://glaze.localhost@evil/private.html"))])
+    (check-equal? (native-origin-url url) origin url))
+  (for ([url (in-list '("glaze://app/assets/a.js?x=1#part"
+                        "http://glaze.localhost/assets/a.js?x=1#part"
+                        "https://glaze.localhost/assets/a.js?x=1#part"))])
+    (check-equal? (native-origin-url url) (string-append origin "assets/a.js?x=1#part") url)))
+
+(test-case "malformed resource components preserve the SPA fallback"
+  (define root (make-temporary-file "glaze-malformed-resource-~a" 'directory))
+  (dynamic-wind void
+                (lambda ()
+                  (call-with-output-file (build-path root "index.html")
+                                         (lambda (out) (display "INDEX" out)))
+                  (for ([segment (in-list (list "" (string #\nul) (path->string root)))])
+                    (define-values (mime bytes) (static-resource root (list segment)))
+                    (check-equal? mime #"text/html; charset=utf-8")
+                    (check-equal? bytes #"INDEX")))
+                (lambda () (delete-directory/files root))))

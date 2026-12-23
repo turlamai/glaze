@@ -40,7 +40,8 @@
          "native-transport.rkt"
          "webview/main.rkt"
          "sys/main.rkt"
-         "private/win-stdio.rkt")
+         "private/win-stdio.rkt"
+         "private/close-completion.rkt")
 
 (provide run-app
          make-api-token
@@ -83,6 +84,7 @@
          custodian ; owns app-spawned resources; reaped at quit
          windows-box ; box of (listof webview?)
          windows-sema
+         opening-windows ; token -> (cons initiating-thread completion-semaphore), under state-sema
          event-bus ; #f or event-bus? — gets 'app-state broadcasts
          quit-on-last-window?
          exit-sema ; posted by app-quit! / last-window close
@@ -103,6 +105,7 @@
              (make-custodian)
              (box '())
              (make-semaphore 1)
+             (make-hasheq)
              event-bus
              quit-on-last-window?
              (make-semaphore 0)
@@ -173,6 +176,45 @@
     (raise-argument-error 'app-quit! "glaze-app?" app))
   (when (transition-app-to-stopping! app)
     (semaphore-post (glaze-app-exit-sema app))))
+
+;; Admission and the transition to stopping share the same state lock.
+;; The native open itself never holds that lock: callbacks may call app-quit!.
+;; Teardown can therefore snapshot admitted opens once stopping is visible.
+(define (call-with-window-opening app proc)
+  (define token (gensym 'opening-window))
+  (define done (make-semaphore 0))
+  (dynamic-wind
+   (lambda ()
+     (call-with-semaphore
+      (glaze-app-state-sema app)
+      (lambda ()
+        (define state (app-state app))
+        (when (memq state '(stopping stopped))
+          (raise-arguments-error 'open-app-window "the app has already quit" "state" state))
+        (hash-set! (glaze-app-opening-windows app) token (cons (current-thread) done)))))
+   (lambda () (call-with-continuation-barrier proc))
+   (lambda ()
+     (call-with-semaphore (glaze-app-state-sema app)
+                          (lambda ()
+                            (hash-remove! (glaze-app-opening-windows app) token)
+                            (semaphore-post done))))))
+
+(define (wait-for-window-openings! app report)
+  (define pending
+    (call-with-semaphore (glaze-app-state-sema app)
+                         (lambda ()
+                           (unless (memq (app-state app) '(stopping stopped))
+                             (error 'wait-for-window-openings! "application is not stopping"))
+                           (hash-values (glaze-app-opening-windows app)))))
+  (for ([opening (in-list pending)])
+    (define owner (car opening))
+    (unless (eq? owner (current-thread))
+      (unless (eq? (wait-for-close-completion (cdr opening) owner) 'completed)
+        ;; A killed initiator may have left native resources behind. Report
+        ;; that uncertainty; do not retry foreign resource release blindly.
+        (report (exn:fail "window creation owner terminated before publication"
+                          (current-continuation-marks))
+                "app:window-open")))))
 
 (define (app-windows [app (current-app)])
   (unless (glaze-app? app)
@@ -262,47 +304,50 @@
   ;; opened with #:capability gets its own transport with exactly that
   ;; authority (the host's per-window message handler already isolates its
   ;; page), while the default is the app-wide transport.
-  (define window-transport
-    (cond
-      [native-transport native-transport]
-      [capability
-       (define info (glaze-app-native-info app))
-       (parameterize ([current-custodian (glaze-app-custodian app)])
-         (start-native-transport #:api (app-native-routes info)
-                                 #:authority capability
-                                 #:events (app-native-bus info)
-                                 #:public-dir (app-native-public-dir info)
-                                 #:content-security-policy
-                                 (cond
-                                   [(assoc "Content-Security-Policy" app-csp-headers)
-                                    =>
-                                    cdr]
-                                   [else #f])
-                                 #:content-security-policy-report-only
-                                 (cond
-                                   [(assoc "Content-Security-Policy-Report-Only" app-csp-headers)
-                                    =>
-                                    cdr]
-                                   [else #f])))]
-      [(glaze-app-native-info app) (app-native-default-transport (glaze-app-native-info app))]
-      [else #f]))
-  ;; Native close may run before open-window returns its handle.
-  (define-values (publish! close!) (make-window-registration app))
-  (define wv
-    (open-window url
-                 #:title title
-                 #:width width
-                 #:height height
-                 #:appearance appearance
-                 #:window-state state-path
-                 #:native-transport window-transport
-                 #:on-close (lambda ()
-                              (with-handlers ([exn:fail? (lambda (e) (reporter e "app:on-close"))])
-                                (user-on-close))
-                              (when (and (close!) (glaze-app-quit-on-last-window? app))
-                                (app-quit! app)))))
-  (publish! wv)
-  wv)
+  (call-with-window-opening
+   app
+   (lambda ()
+     (define window-transport
+       (cond
+         [native-transport native-transport]
+         [capability
+          (define info (glaze-app-native-info app))
+          (parameterize ([current-custodian (glaze-app-custodian app)])
+            (start-native-transport #:api (app-native-routes info)
+                                    #:authority capability
+                                    #:events (app-native-bus info)
+                                    #:public-dir (app-native-public-dir info)
+                                    #:content-security-policy
+                                    (cond
+                                      [(assoc "Content-Security-Policy" app-csp-headers)
+                                       =>
+                                       cdr]
+                                      [else #f])
+                                    #:content-security-policy-report-only
+                                    (cond
+                                      [(assoc "Content-Security-Policy-Report-Only" app-csp-headers)
+                                       =>
+                                       cdr]
+                                      [else #f])))]
+         [(glaze-app-native-info app) (app-native-default-transport (glaze-app-native-info app))]
+         [else #f]))
+     ;; Native close may run before open-window returns its handle.
+     (define-values (publish! close!) (make-window-registration app))
+     (define wv
+       (open-window url
+                    #:title title
+                    #:width width
+                    #:height height
+                    #:appearance appearance
+                    #:window-state state-path
+                    #:native-transport window-transport
+                    #:on-close (lambda ()
+                                 (with-handlers ([exn:fail? (lambda (e) (reporter e "app:on-close"))])
+                                   (user-on-close))
+                                 (when (and (close!) (glaze-app-quit-on-last-window? app))
+                                   (app-quit! app)))))
+     (publish! wv)
+     wv)))
 
 (define max-port-attempts 50)
 
@@ -466,6 +511,9 @@
             ;; cleanup must not block the next launch (#124).
             (with-handlers ([exn:fail? (lambda (_) (void))])
               (release-single-instance! (app-id app)))
+            ;; Stop admission before taking the window snapshot. An admitted
+            ;; open must publish or fail while the transport is still alive.
+            (wait-for-window-openings! app (or on-error (current-glaze-error-reporter)))
             ;; Leftover windows (quit via app-quit! or a raising path) close
             ;; here, on the caller's thread — the thread run-app was called
             ;; on, which owns the native window calls.
@@ -586,4 +634,41 @@
   (check-equal? (app-window-count snapshot-app) 0)
   (parameterize ([current-app snapshot-app])
     (check-equal? (app-windows) '()))
-  (custodian-shutdown-all (glaze-app-custodian snapshot-app)))
+  (custodian-shutdown-all (glaze-app-custodian snapshot-app))
+
+  ;; The shutdown snapshot must include an admitted open even if it had not
+  ;; returned its handle when quit was requested. No native GUI is needed.
+  (test-case "quit drains admitted opens before snapshot and rejects new ones"
+    (define app (make-app #:app-id "opening-race" #:event-bus #f #:quit-on-last-window? #f))
+    (define entered (make-semaphore 0))
+    (define proceed (make-semaphore 0))
+    (define result (make-channel))
+    (define opener
+      (thread (lambda ()
+                (call-with-window-opening app
+                                          (lambda ()
+                                            (semaphore-post entered)
+                                            (sync proceed)
+                                            (register-window! app 'late-window))))))
+    (check-not-false (sync/timeout 5 entered))
+    (app-quit! app)
+    (check-exn exn:fail? (lambda () (call-with-window-opening app void)))
+    (define waiter
+      (thread (lambda ()
+                (wait-for-window-openings! app (lambda (e context) (raise e)))
+                (channel-put result (app-windows app)))))
+    (check-false (sync/timeout 0.1 result))
+    (semaphore-post proceed)
+    (check-equal? (sync/timeout 5 result) '(late-window))
+    (check-not-false (sync/timeout 5 (thread-dead-evt opener)))
+    (check-not-false (sync/timeout 5 (thread-dead-evt waiter)))
+    (custodian-shutdown-all (glaze-app-custodian app)))
+
+  (test-case "failed open retires its admission"
+    (define app (make-app #:app-id "opening-failure" #:event-bus #f #:quit-on-last-window? #f))
+    (check-exn exn:fail?
+               (lambda () (call-with-window-opening app (lambda () (error 'test "failure")))))
+    (check-equal? (hash-count (glaze-app-opening-windows app)) 0)
+    (app-quit! app)
+    (wait-for-window-openings! app (lambda (e context) (raise e)))
+    (custodian-shutdown-all (glaze-app-custodian app))))

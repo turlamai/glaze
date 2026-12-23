@@ -1334,35 +1334,70 @@ For installed applications, the signed updater is the preferred path. An
 channel, minimum supported version, staged rollout percentage, and a set of
 platform/architecture @racket[update-artifact] values into one Ed25519-signed
 payload. Artifact records include a bounded size, SHA-256 digest, installer
-kind and arguments, and an optional second Ed25519 signature.
+kind and arguments, a required component symbol, and an optional second
+Ed25519 signature.
 
 @defproc[(fetch-update-manifest [manifest-url string?]
                                 [public-key path-string?]
                                 [#:key-id key-id (or/c #f string?) #f]
                                 [#:maximum-bytes maximum-bytes exact-positive-integer?
-                                 (* 1024 1024)])
+                                 (* 1024 1024)]
+                                [#:connect-timeout-seconds connect real? 10]
+                                [#:stall-timeout-seconds stall real? 10]
+                                [#:total-timeout-seconds total real? 30]
+                                [#:cancel-evt cancel-evt (or/c #f evt?) #f]
+                                [#:trusted-ca-file trusted-ca-file (or/c #f path-string?) #f])
          update-manifest?]{
-Downloads an HTTPS manifest with a hard byte limit and verifies its signature.
-If @racket[key-id] is provided, a valid signature from any other release key
-is rejected. Redirects are followed for at most ten hops, and every target
-must remain HTTPS.
+Uses Waybill to fetch a bounded HTTPS response, then verifies the original
+signed payload before parsing it. If @racket[key-id] is provided, a valid
+signature from any other release key is rejected. Redirects are followed
+for at most ten hops; all targets must use HTTPS without userinfo.
+Certificate and hostname verification remain mandatory, including with an
+explicit CA file, which replaces default roots for this request only.
+Connection, stall and total transfer deadlines are finite positive seconds.
+A persistent ready cancellation event aborts transfer; it does not interrupt
+subsequent synchronous signature verification.
 }
 
 @defproc[(select-update [config updater-config?]
-                        [manifest update-manifest?])
+                        [manifest update-manifest?]
+                        [#:installer installer (or/c #f symbol?) #f]
+                        [#:component component (or/c 'app 'cli 'tool) 'app])
          (or/c #f update-candidate?)]{
 Checks application identity, channel, exact SemVer precedence, minimum version,
-rollout bucket, platform, and architecture.
+rollout bucket, platform, and architecture. When @racket[installer] is not
+@racket[#f], the signed artifact's installer symbol must also match exactly;
+no matching artifact returns @racket[#f]. If the installer is unspecified,
+selection succeeds only when exactly one artifact matches; ambiguity raises
+an error rather than choosing by manifest order. Every signed artifact declares its
+component: @racket['app], @racket['cli], or @racket['tool]. Selection matches
+that component exactly; duplicates of the platform/architecture/installer/
+component identity are rejected during parsing. No component fallback occurs.
 }
 
 @defproc[(download-update [config updater-config?]
                           [candidate update-candidate?]
-                          [destination path-string?])
-         path?]{
-Downloads to a partial file over HTTPS, enforces the configured maximum and
-signed artifact size, verifies SHA-256 plus the optional artifact signature,
-then atomically renames the verified file into place. Redirects are followed
-for at most ten hops, and every target must remain HTTPS.
+                          [destination path-string?]
+                          [#:progress progress procedure? void]
+                          [#:cancel-evt cancel-evt (or/c #f evt?) #f]
+                          [#:connect-timeout-seconds connect real? 10]
+                          [#:stall-timeout-seconds stall real? 60]
+                          [#:total-timeout-seconds total (or/c #f real?) 1800]
+                          [#:trusted-ca-file trusted-ca-file (or/c #f path-string?) #f])
+         path-string?]{
+Delegates HTTPS transfer and staged artifact verification to Waybill. Enforces
+the configured maximum and signed size, verifies SHA-256 plus the optional
+artifact signature, then publishes the verified file. Redirects remain HTTPS
+and certificate and hostname verification are mandatory. The optional CA file
+replaces default trust roots for this download only.
+
+The progress procedure receives cumulative bytes (including zero and the
+final size) on a transfer worker thread. It must return promptly; byte progress
+does not indicate signature verification or installation success. Use a
+persistent ready event (such as a semaphore-peek event) for cancellation.
+Connection and stall deadlines must be finite positive seconds; the total
+deadline may also be disabled with @racket[#f]. Cancellation observed before
+publication prevents replacement of the destination.
 }
 
 @defproc[(make-install-plan [candidate update-candidate?]

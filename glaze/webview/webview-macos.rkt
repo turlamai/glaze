@@ -400,21 +400,23 @@
           ;; pump loop forwards the stash on its next pass.
           (native-transport-message-deferred! (native-wiring-transport wiring) text))))))
 
-;; JavaScript snippets awaiting evaluateJavaScript on the pump thread:
-;; (cons webview js-string), FIFO so per-window delivery order is stable.
+;; Preserve window identity and check its lifecycle at dispatch time.
+;; FIFO keeps per-window delivery order stable.
 (define deliver-queue (make-async-channel #f))
 
 (define (drain-deliveries!)
   (let loop ()
     (define v (async-channel-try-get deliver-queue))
     (when v
-      (with-handlers ([exn:fail? (lambda (_) (void))])
-        (tellv (car v)
-               evaluateJavaScript:
-               (->nsstring (native-delivery-js (cdr v)))
-               completionHandler:
-               #:type _id
-               #f))
+      (define wv (car v))
+      (unless (unbox (mac:webview-closed?-box wv))
+        (with-handlers ([exn:fail? (lambda (_) (void))])
+          (tellv (mac:webview-webview wv)
+                 evaluateJavaScript:
+                 (->nsstring (native-delivery-js (cdr v)))
+                 completionHandler:
+                 #:type _id
+                 #f)))
       (loop))))
 
 (define (drain-scheme-responses!)
@@ -595,6 +597,10 @@
      (tellv app setActivationPolicy: #:type _int NSApplicationActivationPolicyRegular)
      (unless standard-menus-installed?
        (install-standard-menus! app)
+       ;; Our custom event pump does not call NSApplication.run, which
+       ;; normally completes AppKit launch. Finish it once before creating
+       ;; the first window so system accessibility clients can reach us.
+       (tellv app finishLaunching)
        (set! standard-menus-installed? #t))
      (disable-app-nap!)
      ;; macOS 14+ deprecates activateIgnoringOtherApps: in favor of -activate.
@@ -692,9 +698,10 @@
   (call-with-semaphore pump-lock
                        (lambda ()
                          (set! open-windows (add1 open-windows))
-                         ;; Start on the 0 -> 1 transition only; a still-dying old pump from the
-                         ;; tiny overlap window observes the new count and keeps servicing.
-                         (when (= open-windows 1)
+                         ;; Reuse a pump that has not yet relinquished ownership.
+                         ;; Starting on the count transition alone can leave two
+                         ;; pumps servicing AppKit during a close/reopen race.
+                         (unless pump-thread
                            (set! pump-thread (thread pump-forever))))))
 
 (define (release-pump!)
@@ -702,7 +709,14 @@
 
 (define (pump-forever)
   (let loop ()
-    (define keep-going? (call-with-semaphore pump-lock (lambda () (> open-windows 0))))
+    (define keep-going?
+      (call-with-semaphore pump-lock
+                           (lambda ()
+                             (cond
+                               [(positive? open-windows) #t]
+                               [else
+                                (set! pump-thread #f)
+                                #f]))))
     (when keep-going?
       ;; A dying pump thread is silent by default (no window left, no
       ;; exception surface): report, keep the loop alive, and let the
@@ -719,7 +733,9 @@
                                (lambda ()
                                  (for/list ([w (hash-values native-wirings)])
                                    (native-wiring-transport w)))))
-        (for ([t (in-list wirings)])
+        ;; Each transport is registered under both its scheme and script
+        ;; handlers; dispatch each transport only once per pump iteration.
+        (for ([t (in-list (remove-duplicates wirings eq?))])
           (for ([raw (in-list (native-transport-take-deferred! t))])
             (native-transport-message! t raw)))
         ;; Serve resources stashed by the scheme callbacks, from full
@@ -849,7 +865,9 @@
     (native-wiring-put! (cast scheme-handler _id _uintptr) wiring)
     (native-wiring-put! (cast script-handler _id _uintptr) wiring)
     (native-transport-set-deliver! native-transport
-                                   (lambda (js) (async-channel-put deliver-queue (cons webview js)))))
+                                   (lambda (js)
+                                     (unless (unbox closed?)
+                                       (async-channel-put deliver-queue (cons wv js))))))
   (navigate wv url)
 
   (tellv window makeKeyAndOrderFront: #:type _id window)

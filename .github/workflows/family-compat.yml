@@ -69,6 +69,6 @@ jobs:
 
           Then either adapt here and raise the dependency floor in the same
           changelog entry, or fix the upstream package and link the upstream
-          issue here. See the AGENTS.md "家族协作契约" section for the rule.
+          issue here. See the AGENTS.md "家族契约" section for the rule.
           EOF
           )"

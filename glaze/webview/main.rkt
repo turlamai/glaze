@@ -97,6 +97,11 @@
     [e (format "~a" e)]
     [else "the native backend reported that it is unavailable"]))
 
+;; The diagnostic slot can hold an exception or a string. Match the
+;; normalized message, never the exception object itself.
+(define (retryable-webview-error? e)
+  (regexp-match? #rx"0x80004004" (webview-error->message e)))
+
 (define (webview-diagnostic [e (webview-last-error)])
   (string-append "Native WebView could not start: "
                  (webview-error->message e)
@@ -224,24 +229,44 @@
                                             (exn-message error)))])
         (define state (backend-window-state handle))
         (when state
-          (write-window-state! state-path state))))
-    (on-close))
+          (write-window-state! state-path state)))))
+  (define windows? (eq? (system-type 'os) 'windows))
   (define (attempt)
     (with-handlers ([exn:fail? (lambda (e)
                                  (remember-webview-error! e)
                                  #f)])
-      ((ref 'open-webview) url
-                           #:title title
-                           #:width (if normalized-state
-                                       (window-state-width normalized-state)
-                                       width)
-                           #:height (if normalized-state
-                                        (window-state-height normalized-state)
-                                        height)
-                           #:devtools? devtools?
-                           #:appearance appearance
-                           #:native-transport native-transport
-                           #:on-close save-before-close)))
+      (define actual-width
+        (if normalized-state
+            (window-state-width normalized-state)
+            width))
+      (define actual-height
+        (if normalized-state
+            (window-state-height normalized-state)
+            height))
+      (define native-open (ref 'open-webview))
+      (if windows?
+          ;; The Windows backend has a private geometry hook and a
+          ;; post-teardown application notification. Other backends keep
+          ;; the existing combined callback contract.
+          (native-open url
+                       #:title title
+                       #:width actual-width
+                       #:height actual-height
+                       #:devtools? devtools?
+                       #:appearance appearance
+                       #:native-transport native-transport
+                       #:before-close save-before-close
+                       #:on-close on-close)
+          (native-open url
+                       #:title title
+                       #:width actual-width
+                       #:height actual-height
+                       #:devtools? devtools?
+                       #:appearance appearance
+                       #:native-transport native-transport
+                       #:on-close (lambda ()
+                                    (save-before-close)
+                                    (on-close))))))
   ;; WebView2 can abort controller creation with E_ABORT when its runtime is
   ;; still settling (a known CI-runner race, not a missing dependency). One
   ;; short retry with a fresh environment is safe; a real failure still
@@ -253,7 +278,7 @@
       (if (and (not result)
                (eq? (system-type 'os) 'windows)
                (< attempts 2)
-               (regexp-match? #rx"0x80004004" (or (webview-last-error) "")))
+               (retryable-webview-error? (webview-last-error)))
           (begin
             (sleep 0.75)
             (loop (add1 attempts)))
@@ -286,8 +311,11 @@
 (define (webview-close wv)
   ((ref 'close) (webview-handle wv)))
 
+;; Commands on an already closed window are no-ops; never enter native code
+;; with a handle whose platform objects may have been destroyed.
 (define (webview-navigate wv url)
-  ((ref 'navigate) (webview-handle wv) url))
+  (unless (webview-closed? wv)
+    ((ref 'navigate) (webview-handle wv) url)))
 
 ;; ---- verification APIs ----
 ;; Observe webview state programmatically — the point is that callers (and
@@ -323,11 +351,14 @@
          #t)))
 
 (define (webview-set-title! wv t)
-  ((ref 'set-title!) (webview-handle wv) t))
+  (unless (webview-closed? wv)
+    ((ref 'set-title!) (webview-handle wv) t)))
 (define (webview-set-size! wv width height)
-  ((ref 'set-size!) (webview-handle wv) width height))
+  (unless (webview-closed? wv)
+    ((ref 'set-size!) (webview-handle wv) width height)))
 (define (webview-set-fullscreen! wv on?)
-  ((ref 'set-fullscreen!) (webview-handle wv) on?))
+  (unless (webview-closed? wv)
+    ((ref 'set-fullscreen!) (webview-handle wv) on?)))
 
 (define (list->window-state value)
   (match value
@@ -349,12 +380,13 @@
 (define (webview-set-window-state! wv state)
   (unless (window-state? state)
     (raise-argument-error 'webview-set-window-state! "window-state?" state))
-  ((ref 'set-geometry!) (webview-handle wv)
-                        (window-state-x state)
-                        (window-state-y state)
-                        (window-state-width state)
-                        (window-state-height state)
-                        (window-state-maximized? state)))
+  (and (not (webview-closed? wv))
+       ((ref 'set-geometry!) (webview-handle wv)
+                             (window-state-x state)
+                             (window-state-y state)
+                             (window-state-width state)
+                             (window-state-height state)
+                             (window-state-maximized? state))))
 
 (define (webview-screen-area)
   (with-handlers ([exn:fail? (lambda (_) #f)])
@@ -383,7 +415,8 @@
          (webview-set-window-state! wv normalized))))
 
 (define (webview-focus! wv)
-  ((ref 'focus!) (webview-handle wv)))
+  (unless (webview-closed? wv)
+    ((ref 'focus!) (webview-handle wv))))
 
 ;; ---- menu bar ----
 ;; Replace the app's custom menus with `menus` — a list of menu? values
@@ -391,7 +424,8 @@
 ;; with #:action thunks and optional #:accel like "Cmd+O"). Real keystroke
 ;; accelerators on macOS; display-only hints on Windows/Linux (v1).
 (define (webview-set-menu! wv menus)
-  ((ref 'set-menu!) (webview-handle wv) menus))
+  (unless (webview-closed? wv)
+    ((ref 'set-menu!) (webview-handle wv) menus)))
 
 ;; ---- multi-window ----
 
@@ -429,6 +463,12 @@
 
 (module+ test
   (require rackunit)
+  (check-true (retryable-webview-error? "CreateController failed: 0x80004004"))
+  (check-true (retryable-webview-error? (exn:fail "CreateController failed: 0x80004004"
+                                                  (current-continuation-marks))))
+  (check-false (retryable-webview-error? (exn:fail "initialization timed out"
+                                                   (current-continuation-marks))))
+  (check-false (retryable-webview-error? #f))
   (define cache (box #f))
   (check-exn exn:fail?
              (lambda ()

@@ -91,3 +91,22 @@
                         (list (string->path "glaze")
                               (string->path "com.example.app")
                               (string->path "window-state.json"))))))
+
+(test-case "default-window-state-path: dot components cannot escape the app directory"
+  (for ([id (in-list '("." ".." ""))])
+    (check-equal? (default-window-state-path id) (default-window-state-path "app"))))
+
+(test-case "window state must contain exactly one JSON value"
+  (define path (make-temporary-file "glaze-state-json-~a"))
+  (dynamic-wind void
+                (lambda ()
+                  (define state (window-state 10 20 800 600 #f))
+                  (write-window-state! path state)
+                  (check-equal? (read-window-state path) state)
+                  (call-with-output-file path #:exists 'append (lambda (out) (display " \n\t" out)))
+                  (check-equal? (read-window-state path) state)
+                  (for ([suffix (in-list '("null" "garbage"))])
+                    (write-window-state! path state)
+                    (call-with-output-file path #:exists 'append (lambda (out) (display suffix out)))
+                    (check-false (read-window-state path))))
+                (lambda () (delete-file path))))

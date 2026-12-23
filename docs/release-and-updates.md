@@ -87,7 +87,14 @@ The manifest carries `rollout` from 0 through 100 and a `minimum_version`.
 - the manifest version is newer than the installed version;
 - the installed version is at or above `minimum_version`;
 - the client's `rollout-bucket` is below `rollout`;
-- an artifact matches the client platform and architecture.
+- an artifact matches the client platform and architecture;
+- if the caller supplies `#:installer`, its authenticated installer symbol also matches.
+
+For example, an MSI-installed application should call
+`(select-update config manifest #:installer 'msi)`. A missing match returns
+`#f`, never an alternative package format. Omitting the keyword retains the
+historical first matching platform/architecture behavior. Persist or otherwise
+determine the installed format in the application; Glaze does not infer it.
 
 A `rollout` of 0 pauses the release; 100 offers it to everyone. Keep the
 bucket stable per installation (hash the installation id) so a user does not
@@ -106,7 +113,11 @@ this page does not duplicate it.
 Operational rules:
 
 - Fetch manifests over HTTPS only; redirects must stay HTTPS and are capped.
-  The default manifest read limit is 1 MiB.
+  The default manifest read limit is 1 MiB. Waybill enforces verified TLS,
+  a 10-second connection deadline, a 10-second stall deadline and a
+  30-second total transfer deadline. These can be overridden per request;
+  a private CA file replaces default trust roots without disabling hostname
+  verification. Glaze still authenticates the signed payload independently.
 - Set `expected-key-id` (the `#:key-id` argument) so a manifest signed by a
   different key is rejected even when that key is valid.
 - Verify the artifact's size, SHA-256 and, when present, its Ed25519
@@ -135,6 +146,53 @@ the install or restart step raises. Test that path deliberately: a release
 whose rollback would delete user data is worse than a failed install. The
 application owns data migration, backup and restore; Glaze does not touch the
 product's data.
+
+### Experimental verified single-file update transaction
+
+For application-owned unmanaged single-file installations only, import
+`glaze/update-transaction` and call:
+
+```racket
+(apply-verified-file-update! config signed-envelope-bytes downloaded-file installed-file
+                             #:installer 'appimage
+                             #:stop stop-application!
+                             #:health-check verify-installed-application!
+                             #:restart start-application!)
+```
+
+The installer must be `'appimage` or `'portable`, and the artifact must
+itself be the complete replacement file, not an archive or a native package
+manager installer. The caller owns both paths, the trusted parent directory,
+the pinned key and the actual installed version in the configuration.
+The adapter verifies the bounded signed envelope and eligibility again,
+requires the signed rollback permission, verifies the source before stopping
+the application, verifies Waybill's staged copy and checks installed bytes
+before and after the health probe. It never extracts archives or executes an
+installer. All three callbacks accept one installed path and must approve with
+exactly true. Stop must establish quiescence; health must leave no process
+or open handle that could prevent rollback. The caller must also coordinate
+external writers and preserve platform-required metadata (including executable
+permissions); byte verification alone cannot certify those properties.
+
+The transaction uses Waybill's shared installation lock and journal. A failed
+precommit health check restores the previous file. Restart follows commit;
+restart failure leaves the new file installed and must not trigger automatic
+rollback. Waybill's structured exception phase is `stop`, `install` or
+`restart`. An install-phase exception is not proof of successful recovery,
+especially after postcommit cleanup fails. Inspect and authenticate surviving
+files before restarting. Interrupted transaction recovery remains an explicit
+application responsibility; this adapter does not infer which version should
+survive. The existing low-level Glaze install-plan contract is unchanged.
+
+### Ownership boundary with Waybill
+
+Glaze owns application identity, authenticated feed selection, user-visible
+update state, process handoff policy and product-specific acceptance. Waybill
+owns generic HTTPS transfer, native packaging, filesystem transactions,
+locking, journaling and recovery. Use released Waybill APIs through the
+package catalog; qualify dependency changes with Glaze's platform matrix.
+Do not copy Waybill internals or introduce a competing transaction journal.
+Native package managers retain ownership of their installation lifecycle.
 
 ## Evidence for each installation shape
 
@@ -186,3 +244,20 @@ by a local-CA test only on hosts with OpenSSL 3, not by the package job.
 ### Legacy signed manifest trust boundary
 
 The schema-1 verifier checks the expected key ID and Ed25519 signature over the exact original payload bytes before parsing the manifest JSON. `read-signed-update-manifest` remains an unverified inspection API; use `verify-signed-update-manifest` before acting on any feed. This change does not migrate feeds to Keel's optional binary format or change the existing signing keys.
+
+The canonical pre-1.0 manifest requires a signed `component` field on every
+artifact: `app`, `cli`, or `tool`. The identity is the tuple
+(platform, architecture, installer, component); duplicates are rejected.
+Use `#:component` with `select-update`, `make-managed-updater`, or
+`apply-verified-file-update!` (default `'app`). No fallback between
+components is allowed. If the installed format is unspecified and multiple
+artifacts match, selection fails instead of depending on manifest order.
+The artifact structure includes component directly;
+publishers must emit the canonical contract. Missing or null components
+are rejected; no pre-1.0 feed shim is provided.
+
+### Experimental managed update controller
+
+See [managed updater](managed-updater.md) for the shared check/download lifecycle,
+structured status and cancellation API. Installation and restart remain owned by
+the application.
