@@ -185,7 +185,11 @@
   ;; as lpstrFile (with nMaxFile claiming the large size) let the dialog write
   ;; past it and left the read-back buffer empty, so every save returned #f.
   (when initial
-    (bytes-copy! file-buffer 0 initial 0 (min (bytes-length initial) (- (bytes-length file-buffer) 2))))
+    (bytes-copy! file-buffer
+                 0
+                 initial
+                 0
+                 (min (bytes-length initial) (- (bytes-length file-buffer) 2))))
   (define ofn
     (make-OPENFILENAMEW (ctype-sizeof _OPENFILENAMEW)
                         #f
