@@ -26,9 +26,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   application instead of a browser tab: WebView2's Ctrl+wheel zoom, pinch
   zoom, swipe navigation and default context menu are switched off before the
   first navigation (slots verified against WebView2.h 1.0.2903.40). macOS
-  drops pinch-to-zoom magnification the same way; `#:devtools? #t` keeps the
-  browser behaviour together with the inspector. Linux and the macOS context
-  menu are unchanged (#266, partial).
+  drops pinch-to-zoom magnification and Linux drops swipe navigation and the
+  default context menu the same way; `#:devtools? #t` keeps the browser
+  behaviour together with the inspector. The macOS context menu is unchanged
+  (#266).
+- New `webview-eval!` runs a piece of JavaScript in the page from any Racket
+  thread (queued to the window's UI thread; WebView2 ExecuteScript slot 29,
+  WKWebView evaluateJavaScript, WebKitGTK evaluate_javascript), so a host can
+  reach the page without it polling (#266).
+- `run-app` registers a built-in `POST glaze/appearance` route
+  (`{"mode": "system" | "light" | "dark"}`) that the generated `/glaze/api.js`
+  exposes as `glaze.api.glazeAppearance({ mode })`; it applies to every open
+  window and to windows opened later. `#:appearance-route? #f` opts out
+  (#266).
 
 - Require a first-class signed component (`app`, `cli`, or `tool`) on every
   update artifact. Reject missing components and duplicate artifact identities.

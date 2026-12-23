@@ -13,6 +13,7 @@
          capture!
          set-title!
          set-appearance!
+         eval-js!
          set-size!
          set-fullscreen!
          geometry
@@ -51,6 +52,9 @@
   #f)
 
 (define (set-appearance! h mode)
+  #f)
+
+(define (eval-js! h script)
   #f)
 
 (define (set-title! h t)

@@ -72,6 +72,7 @@
          capture!
          set-title!
          set-appearance!
+         eval-js!
          set-size!
          set-fullscreen!
          geometry
@@ -1145,12 +1146,22 @@
       (define cwv (win:webview-cwv-box wv))
       (when (and cwv (not (unbox (win:webview-closed?-box wv))))
         (with-handlers ([exn:fail? (lambda (e) (log "deliver: EXN ~a" (exn-message e)))])
-          (define post (cast (vtfn cwv 32) _fpointer (_fun _pointer _pointer -> _int32)))
-          ;; PostWebMessageAsJson consumes a borrowed input string.
-          ;; Keep it alive for the synchronous COM call, then free it
-          ;; even if the call raises.
-          (define hr (call-with-wstr (native-delivery-json js) (lambda (payload) (post cwv payload))))
-          (trace "deliver: post hr=0x~x" (bitwise-and hr #xffffffff))))
+          (cond
+            [(pair? js)
+             ;; webview-eval! entry (cdr is the caller's script, run as is).
+             ;; ICoreWebView2.ExecuteScript = 29 (WebView2.h 1.0.2903.40:
+             ;; AddScriptToExecuteOnDocumentCreated 24, Remove… 25,
+             ;; ExecuteScript 26 in the header's own IUnknown-less order, plus
+             ;; the three IUnknown slots). No completion handler.
+             (define exec (cast (vtfn cwv 29) _fpointer (_fun _pointer _pointer _pointer -> _int32)))
+             (call-with-wstr (cdr js) (lambda (script) (exec cwv script #f)))]
+            [else
+             (define post (cast (vtfn cwv 32) _fpointer (_fun _pointer _pointer -> _int32)))
+             ;; PostWebMessageAsJson consumes a borrowed input string.
+             ;; Keep it alive for the synchronous COM call, then free it
+             ;; even if the call raises.
+             (define hr (call-with-wstr (native-delivery-json js) (lambda (payload) (post cwv payload))))
+             (trace "deliver: post hr=0x~x" (bitwise-and hr #xffffffff))])))
       (loop))))
 
 (define (open-webview url
@@ -1678,6 +1689,13 @@
 (define (set-title! wv t)
   (define hwnd (unbox (win:webview-hwnd-box wv)))
   (and hwnd SetWindowTextW (call-with-wstr t (lambda (p) (SetWindowTextW hwnd p)))))
+
+;; Run `script` in the page. The call is queued and executed by the window's
+;; pump thread (COM apartment discipline); #t means it was queued.
+(define (eval-js! wv script)
+  (and (win:webview-deliver-queue wv)
+       (not (unbox (win:webview-closed?-box wv)))
+       (begin (async-channel-put (win:webview-deliver-queue wv) (cons 'eval script)) #t)))
 
 (define (set-size! wv width height)
   (define hwnd (unbox (win:webview-hwnd-box wv)))

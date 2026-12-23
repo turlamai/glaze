@@ -75,6 +75,7 @@ packaged apps can opt into native GLZ1 transport.
           [#:current-version current-version string? "0.0.0"]
           [#:app-id app-id (or/c #f string?) #f]
           [#:window-state window-state (or/c #f #t path-string?) #f]
+          [#:appearance-route? appearance-route? boolean? #t]
           [#:transport transport (or/c 'http 'native) 'http]
           [#:on-ready on-ready procedure? (lambda (wv url) (void))])
          (values 'webview procedure?)]{
@@ -122,6 +123,20 @@ path where Glaze saves outer position, size, and maximized state at close and
 restores them on the next launch. An explicit path may be supplied instead.
 Stale geometry is clamped to the current virtual desktop so a disconnected
 monitor cannot strand the window.
+
+Unless @racket[#:appearance-route? #f] is passed, @racket[run-app] registers
+one built-in route, @tt{POST glaze/appearance} with a JSON body
+@lisp[(hash 'mode "dark")], where @racket['mode] is @racket["system"],
+@racket["light"] or @racket["dark"]. The generated client exposes it as
+@tt{glaze.api.glazeAppearance(\{ mode \})} on both transports, so a settings
+page can switch the window theme without a product-specific route and
+on-ready setter. The request applies to every open window of the app and
+becomes the appearance of windows opened later (@racket[open-app-window]
+without @racket[#:appearance] follows it). The reply is
+@lisp[(hash '|ok| #t '|appearance| mode '|refused| urls)]: GTK has no
+per-window override, so a refused window is listed by URL instead of
+failing the call. Pass @racket[#:appearance-route? #f] to keep that path
+free for a route of your own.
 }
 
 @defproc[(make-api-token) string?]{
@@ -1162,8 +1177,9 @@ There is no @racket[#:fallback-browser?] keyword.
 
 With the default @racket[#:devtools? #f] the window behaves like an
 application, not a browser tab: WebView2 drops Ctrl+wheel zoom, pinch zoom,
-swipe navigation and the default context menu, and WKWebView drops
-pinch-to-zoom magnification. Pass @racket[#:devtools? #t] during development
+swipe navigation and the default context menu, WKWebView drops
+pinch-to-zoom magnification, and WebKitGTK drops swipe navigation and the
+default context menu. Pass @racket[#:devtools? #t] during development
 to keep those browser behaviours together with the inspector.
 }
 
@@ -1202,6 +1218,18 @@ Malformed or missing state files are ignored.
 @defproc[(webview-supported?) boolean?]{
 Non-throwing capability probe for the current platform backend. Actual window
 creation remains the authoritative runtime check.
+}
+
+@defproc[(webview-eval! [webview webview?] [script string?]) boolean?]{
+Runs @racket[script], a piece of JavaScript source, inside the page. This is
+how the host reaches the page without the page polling: for state changes
+prefer the event bus (@racket[bus-broadcast!] arrives on the page through
+@secref["events"] as @tt{glaze.on}), and use @racket[webview-eval!] when the
+page needs a direct call. The script is queued and executed by the window's
+own UI thread, so it is safe to call from any Racket thread. Returns
+@racket[#t] when the script was accepted; @racket[#f] when the window is
+closed or the backend cannot run scripts (the fallback stub). The result of
+the script is not returned.
 }
 
 @defproc[(webview-last-error) any/c]{Returns the most recent backend probe/startup error.}

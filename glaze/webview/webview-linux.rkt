@@ -50,6 +50,7 @@
          capture!
          set-title!
          set-appearance!
+         eval-js!
          set-size!
          set-fullscreen!
          geometry
@@ -120,6 +121,16 @@
   (maybe-bind webkit-lib
               "webkit_settings_get_media_playback_requires_user_gesture"
               (_fun _pointer -> _bool)))
+;; Desktop shell defaults (glaze#266): WebKitGTK has no Ctrl+wheel zoom or
+;; selection bubbles to switch off; the two browser-tab behaviours it does
+;; have are the swipe back/forward navigation gestures and the default
+;; context menu. Gestures are a WebKitSettings property (off by default;
+;; set explicitly so an older WebKitGTK cannot re-enable them), the menu is
+;; suppressed by answering TRUE to WebKitWebView's "context-menu" signal.
+(define webkit_settings_set_enable_back_forward_navigation_gestures
+  (maybe-bind webkit-lib
+              "webkit_settings_set_enable_back_forward_navigation_gestures"
+              (_fun _pointer _bool -> _void)))
 ;; WebKitWebsitePolicies:autoplay defaults to ALLOW_WITHOUT_SOUND and
 ;; overrides the settings gesture flag (WebKit bug 167132), so the hatch
 ;; must relax the per-view website policies too (glaze#147). The varargs
@@ -417,8 +428,10 @@
     (when js
       (unless (unbox (lin:webview-closed?-box wv))
         (with-handlers ([exn:fail? (lambda (_) (void))])
+          ;; A pair is a webview-eval! script; a string is a GLZ1 delivery.
+          (define script (if (pair? js) (cdr js) (native-delivery-js js)))
           (webkit_web_view_evaluate_javascript (lin:webview-webview wv)
-                                               (native-delivery-js js)
+                                               script
                                                -1
                                                #f
                                                #f
@@ -579,6 +592,18 @@
                    (format "glaze linux autoplay hatch: gesture-gate readback=~a"
                            (webkit_settings_get_media_playback_requires_user_gesture
                             (webkit_web_view_get_settings webview))))))
+  ;; Unless devtools? keeps the browser behaviour: no swipe navigation, no
+  ;; default context menu (the product's own menu stays its own business).
+  (unless devtools?
+    (when (and webkit_web_view_get_settings webkit_settings_set_enable_back_forward_navigation_gestures)
+      (webkit_settings_set_enable_back_forward_navigation_gestures (webkit_web_view_get_settings webview)
+                                                                   #f))
+    (when g_signal_connect_data
+      (define suppress-menu
+        (function-ptr (lambda (_view _menu _event _hit _user) #t)
+                      (_fun _pointer _pointer _pointer _pointer _pointer -> _bool)))
+      (set! callback-ptrs (cons suppress-menu callback-ptrs))
+      (g_signal_connect_data webview "context-menu" suppress-menu #f #f 0)))
   (gtk_container_add window webview)
   (webkit_web_view_load_uri webview
                             (if native-transport
@@ -751,6 +776,16 @@
 
 (define (set-title! wv t)
   (gtk_window_set_title (lin:webview-window wv) t))
+
+;; Run `script` in the page. evaluate_javascript belongs to the GTK thread,
+;; so the script is queued for the window's pump; #t means it was queued.
+;; #f when the installed WebKitGTK lacks evaluate_javascript or the window
+;; is closed.
+(define (eval-js! wv script)
+  (and webkit_web_view_evaluate_javascript
+       (lin:webview-deliver-queue wv)
+       (not (unbox (lin:webview-closed?-box wv)))
+       (begin (async-channel-put (lin:webview-deliver-queue wv) (cons 'eval script)) #t)))
 
 (define (set-size! wv width height)
   ((or gtk_window_resize gtk_window_set_default_size) (lin:webview-window wv) width height))

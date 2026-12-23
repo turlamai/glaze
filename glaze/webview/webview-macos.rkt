@@ -71,6 +71,7 @@
          capture!
          set-title!
          set-appearance!
+         eval-js!
          set-size!
          set-fullscreen!
          geometry
@@ -411,9 +412,12 @@
       (define wv (car v))
       (unless (unbox (mac:webview-closed?-box wv))
         (with-handlers ([exn:fail? (lambda (_) (void))])
+          ;; A pair payload is a webview-eval! script; a string is a GLZ1
+          ;; delivery wrapped for __glz1Deliver.
+          (define script (if (pair? (cdr v)) (cddr v) (native-delivery-js (cdr v))))
           (tellv (mac:webview-webview wv)
                  evaluateJavaScript:
-                 (->nsstring (native-delivery-js (cdr v)))
+                 (->nsstring script)
                  completionHandler:
                  #:type _id
                  #f)))
@@ -974,6 +978,12 @@
 
 (define (set-appearance! wv mode)
   (apply-appearance! (mac:webview-window wv) (mac:webview-webview wv) mode))
+
+;; Run `script` in the page from the pump thread (WebKit wants its calls on
+;; the UI thread); #t means it was queued.
+(define (eval-js! wv script)
+  (and (not (unbox (mac:webview-closed?-box wv)))
+       (begin (async-channel-put deliver-queue (list wv 'eval script)) #t)))
 
 (define (set-title! wv t)
   (tellv (mac:webview-window wv) setTitle: (->nsstring t)))

@@ -29,6 +29,7 @@
          webview-set-title!
          webview-appearance
          webview-set-appearance!
+         webview-eval!
          webview-set-size!
          webview-set-fullscreen!
          webview-window-state
@@ -151,6 +152,7 @@
                                                                  capture!
                                                                  set-title!
                                                                  set-appearance!
+                                                                 eval-js!
                                                                  set-size!
                                                                  set-fullscreen!
                                                                  geometry
@@ -353,6 +355,18 @@
 (define (webview-set-title! wv t)
   (unless (webview-closed? wv)
     ((ref 'set-title!) (webview-handle wv) t)))
+
+;; Run `script` (JavaScript source text) in the page. This is the host's
+;; way to reach the page without the page polling: together with the event
+;; bus (bus-broadcast! -> /glaze/events) it covers "push an event" and
+;; "evaluate JS". The script is queued and executed by the window's own
+;; UI thread; #t means it was accepted, #f when the window is closed or
+;; the backend cannot run scripts (the stub).
+(define (webview-eval! wv script)
+  (unless (string? script)
+    (raise-argument-error 'webview-eval! "string?" script))
+  (and (not (webview-closed? wv))
+       (and ((ref 'eval-js!) (webview-handle wv) script) #t)))
 (define (webview-set-size! wv width height)
   (unless (webview-closed? wv)
     ((ref 'set-size!) (webview-handle wv) width height)))

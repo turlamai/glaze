@@ -82,6 +82,7 @@
                                 webview-close
                                 webview-closed?
                                 webview-diagnostic
+                                webview-eval!
                                 webview-focus!
                                 webview-install-guidance
                                 webview-last-error
