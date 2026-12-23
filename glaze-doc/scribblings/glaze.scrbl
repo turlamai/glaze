@@ -126,14 +126,14 @@ monitor cannot strand the window.
 
 Unless @racket[#:appearance-route? #f] is passed, @racket[run-app] registers
 one built-in route, @tt{POST glaze/appearance} with a JSON body
-@lisp[(hash 'mode "dark")], where @racket['mode] is @racket["system"],
+@racket[(hash 'mode "dark")], where @racket['mode] is @racket["system"],
 @racket["light"] or @racket["dark"]. The generated client exposes it as
 @tt{glaze.api.glazeAppearance(\{ mode \})} on both transports, so a settings
 page can switch the window theme without a product-specific route and
 on-ready setter. The request applies to every open window of the app and
 becomes the appearance of windows opened later (@racket[open-app-window]
 without @racket[#:appearance] follows it). The reply is
-@lisp[(hash '|ok| #t '|appearance| mode '|refused| urls)]: GTK has no
+@racket[(hash 'ok #t 'appearance mode 'refused urls)]: GTK has no
 per-window override, so a refused window is listed by URL instead of
 failing the call. Pass @racket[#:appearance-route? #f] to keep that path
 free for a route of your own.

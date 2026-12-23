@@ -333,9 +333,9 @@
          "none")))
   (when (memq (app-state app) '(stopping stopped))
     (raise-arguments-error 'open-app-window "the app has already quit" "state" (app-state app)))
-  (define appearance (or appearance (app-appearance app)))
-  (unless (memq appearance '(system light dark))
-    (raise-argument-error 'open-app-window "(or/c 'system 'light 'dark)" appearance))
+  (define effective-appearance (or appearance (app-appearance app)))
+  (unless (memq effective-appearance '(system light dark))
+    (raise-argument-error 'open-app-window "(or/c 'system 'light 'dark)" effective-appearance))
   (when (and capability (not (capability? capability)))
     (raise-argument-error 'open-app-window "(or/c #f capability?)" capability))
   (when (and capability (not (glaze-app-native-info app)))
@@ -393,7 +393,7 @@
                     #:title title
                     #:width width
                     #:height height
-                    #:appearance appearance
+                    #:appearance effective-appearance
                     #:window-state state-path
                     #:native-transport window-transport
                     #:on-close (lambda ()
