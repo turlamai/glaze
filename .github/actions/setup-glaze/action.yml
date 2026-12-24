@@ -6,8 +6,8 @@ inputs:
     description: Racket version to install
     default: '9.3'
   racket-architecture:
-    description: Racket VM architecture (x64 or arm64)
-    default: 'x64'
+    description: Racket VM architecture (x64, arm64, or auto = arm64 on macOS)
+    default: 'auto'
   linux-webview-deps:
     description: Install GTK3, WebKitGTK and Xvfb on Linux
     default: 'true'
@@ -19,7 +19,9 @@ runs:
       uses: Bogdanp/setup-racket@2466913449df77df2bad149d1f2fc4e1ea4795dd # v1.15
       with:
         version: ${{ inputs.racket-version }}
-        architecture: ${{ inputs.racket-architecture }}
+        # macOS is Apple silicon only; an x64 Racket there runs under Rosetta
+        # and the build refuses it. Windows and Linux stay on x64 unless asked.
+        architecture: ${{ inputs.racket-architecture == 'auto' && (runner.os == 'macOS' && 'arm64' || 'x64') || inputs.racket-architecture }}
 
     - name: Install Glaze package
       shell: bash

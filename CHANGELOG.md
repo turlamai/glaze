@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+
+### Changed
+
+- Intel macOS is dropped. macOS 26 is the last macOS for Intel Macs, so `build-app` refuses an Intel Mac with the reason, and the `macos-15-intel` legs of the architecture matrix and the consumer canary are removed. Windows x64 and Linux x64 are unchanged.
 ### Fixed
 
 - Windows: `#:appearance 'system` now follows the user's "apps use light

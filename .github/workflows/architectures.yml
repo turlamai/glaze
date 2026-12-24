@@ -1,13 +1,13 @@
 name: Desktop Architectures
 
 # The default CI matrix covers the hosted defaults only. This workflow keeps
-# one run per supported desktop architecture: Intel macOS, Linux ARM64
+# one run per supported desktop architecture: Linux ARM64
 # (native packages, WebKitGTK, Xvfb) and Windows ARM64. Each leg installs the
 # native Racket VM; Glaze ships the matching WebView2Loader.dll.
 #
-# The hosted Intel macOS runner has no WindowServer session, so it proves the
-# build/package path only. Real-window Intel evidence needs a desktop runner;
-# the matrix marks that leg gui: false instead of claiming a window test.
+# macOS is Apple silicon only: the family neither builds nor releases
+# Intel macOS binaries (macOS 26 is the last macOS for Intel Macs).
+
 
 on:
   push:
@@ -32,10 +32,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15-intel
-            label: macOS Intel (x86_64) build
-            architecture: x64
-            gui: false
           - os: ubuntu-24.04-arm
             label: Linux ARM64 (aarch64)
             architecture: arm64
