@@ -121,7 +121,10 @@
 (define (write-file path content [mode #o644])
   (make-directory* (path-only path))
   (call-with-output-file path (lambda (out) (display content out)) #:exists 'replace)
-  (file-or-directory-permissions path mode))
+  ;; Windows rejects POSIX permission values; the executable bit only
+  ;; matters where the scripts are run directly (POSIX shells).
+  (unless (eq? (system-path-convention-type) 'windows)
+    (file-or-directory-permissions path mode)))
 
 ;; Rackunit reads the generated suite through dynamic-require; the cases live
 ;; in a `test` submodule so the file is also a plain module.
@@ -356,16 +359,17 @@ FILE_VERSION="$(cat "$ROOT/VERSION")"
 [[ "$VERSION" == "$FILE_VERSION" ]] || {
   echo "error: tag $TAG does not match VERSION '$FILE_VERSION'" >&2; exit 1; }
 [[ -f "$KEY" ]] || { echo "error: missing signing key $KEY" >&2; exit 1; }
+LOWER="$(printf '%s' "~a" | tr '[:upper:]' '[:lower:]')"
 [[ -f "$ROOT/shared/update-public.pem" ]] || {
   echo "error: shared/update-public.pem is missing; run scripts/update-keys.sh" >&2; exit 1; }
 
 BASE_URL="${RELEASE_ASSET_BASE_URL:-https://github.com/${GITHUB_REPOSITORY:?set GITHUB_REPOSITORY or RELEASE_ASSET_BASE_URL}/releases/download/$TAG}"
 
-for artifact in "$DIST/~a-$VERSION-macos-arm64.zip" \
-                "$DIST/~a-$VERSION-macos-x64.zip" \
-                "$DIST/~a-$VERSION-windows-x64.zip" \
-                "$DIST/~a-$VERSION-windows-x64.msi" \
-                "$DIST/~a-$VERSION-linux-x64.tar.gz"; do
+for artifact in "$DIST/$LOWER-$VERSION-macos-arm64.zip" \
+                "$DIST/$LOWER-$VERSION-macos-x64.zip" \
+                "$DIST/$LOWER-$VERSION-windows-x64.zip" \
+                "$DIST/$LOWER-$VERSION-windows-x64.msi" \
+                "$DIST/$LOWER-$VERSION-linux-x64.tar.gz"; do
   [[ -f "$artifact" ]] || { echo "error: missing $artifact" >&2; exit 1; }
 done
 
@@ -450,7 +454,7 @@ cat > "$SCRIPT" <<'RKT'
                    'app))
 
 (define (asset platform arch ext)
-  (string-append app-name "-" version "-" platform "-" arch "." ext))
+  (string-append (string-downcase app-name) "-" version "-" platform "-" arch "." ext))
 
 (define (published-at)
   (define d (seconds->date (current-seconds) #f))
@@ -478,10 +482,6 @@ RKT
 
 racket "$SCRIPT" "~a" "$VERSION" "$BASE_URL" "$DIST" "$ROOT" "$KEY" "${4:-}"
 MANIFEST
-   name
-   name
-   name
-   name
    name
    name
    name
@@ -856,7 +856,7 @@ signed update feed the application verifies against the key pinned in
    publishes a draft release. Verify clean install, upgrade and recovery
    on each platform, then promote the draft.
 README
-                      name
+                      (string-downcase name)
                       lower
                       lower
                       lower
