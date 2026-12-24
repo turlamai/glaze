@@ -33,7 +33,7 @@
          csp-report
          doctor-command)
 
-(define glaze-repo-url "https://github.com/turlamai/glaze")
+(define glaze-repo-url "https://github.com/turlamai-labs/glaze")
 (define legacy-pkg-names '("glaze-lib" "glaze-cli" "glaze-doc" "glaze-test"))
 (define legacy-pkg-symbols (map string->symbol legacy-pkg-names))
 (define glaze-pkg-names (cons "glaze" legacy-pkg-names))

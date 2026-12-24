@@ -57,7 +57,7 @@ jobs:
         run: |
           set -euo pipefail
           git init "$RUNNER_TEMP/hackdigest"
-          git -C "$RUNNER_TEMP/hackdigest" fetch --depth 1 https://github.com/turlamai/hackdigest.git "$HACKDIGEST_REF"
+          git -C "$RUNNER_TEMP/hackdigest" fetch --depth 1 https://github.com/turlamai-labs/hackdigest.git "$HACKDIGEST_REF"
           git -C "$RUNNER_TEMP/hackdigest" checkout --detach FETCH_HEAD
           test "$(git -C "$RUNNER_TEMP/hackdigest" rev-parse HEAD)" = "$HACKDIGEST_REF"
           echo "Glaze checkout: $(git rev-parse HEAD)"

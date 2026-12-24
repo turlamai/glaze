@@ -43,7 +43,7 @@ platforms they actually test.
   enable it: authority then becomes default-deny and each permission carries a
   path, command, host or argument scope.
 - Update-signing keys, OS code-signing identities and
-  [Permit](https://github.com/turlamai/permit) credential keys are separate trust
+  [Permit](https://github.com/turlamai-labs/permit) credential keys are separate trust
   domains. Do not reuse one key across them.
 
 ## Third-party content and HTTP CSP

@@ -62,4 +62,4 @@
 (define pkg-desc "Build desktop apps with Racket backend and web frontend — a Tauri-like framework for Racket")
 (define pkg-authors '(turlamai))
 (define license 'MIT)
-(define repository "https://github.com/turlamai/glaze")
+(define repository "https://github.com/turlamai-labs/glaze")

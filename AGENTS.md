@@ -41,9 +41,9 @@ raco test glaze-test/
 
 ## 家族契约
 
-- 依赖图、职责路由、发布顺序与信任边界以 Keel 的 [`docs/family-architecture.md`](https://github.com/turlamai/keel/blob/main/docs/family-architecture.md) 为准；实现队列只由 `docs/1.0-plan.md` 管理，不复制到家族文档。
+- 依赖图、职责路由、发布顺序与信任边界以 Keel 的 [`docs/family-architecture.md`](https://github.com/turlamai-labs/keel/blob/main/docs/family-architecture.md) 为准；实现队列只由 `docs/1.0-plan.md` 管理，不复制到家族文档。
 - Glaze 与 Rivet 共享契约包 `keel`，二者互不依赖。家族包只经 catalog 发布包消费，禁止 vendor 或手抄；每个家族依赖的 `#:version` 下限 = 本仓测试套件实际覆盖的最低版本，抬下限与对应 CHANGELOG 条目同一次落地。每周 `family-compat.yml` 升家族包并跑全量测试，红了先修绿 `main`。
-- 权益契约真源：Permit [`docs/framework-integration.md`](https://github.com/turlamai/permit/blob/main/docs/framework-integration.md)。
+- 权益契约真源：Permit [`docs/framework-integration.md`](https://github.com/turlamai-labs/permit/blob/main/docs/framework-integration.md)。
 
 ## 当前决策
 
