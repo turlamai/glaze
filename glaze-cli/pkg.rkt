@@ -19,7 +19,8 @@
          racket/port
          racket/string
          racket/system
-         glaze-cli/private/project)
+         glaze-cli/private/project
+         glaze-cli/private/release-kit)
 
 (provide glaze-repo-url
          glaze-pkg-names
@@ -351,13 +352,32 @@
         all-problems))
 
 (define (doctor-command rest)
+  (define release? (member "--release" rest))
   (define fix? (member "--fix" rest))
   (define json? (member "--json" rest))
   (when (and fix? json?)
     (error 'doctor "--json is read-only and cannot be combined with --fix"))
+  (when (and release? fix?)
+    (error 'doctor "--release is read-only and cannot be combined with --fix"))
   (for ([arg (in-list rest)])
-    (unless (member arg '("--fix" "--json"))
+    (unless (member arg '("--fix" "--json" "--release"))
       (error 'doctor "unexpected argument: ~a" arg)))
+  (when release?
+    ;; The release gate is about the project in the current directory, not
+    ;; about the package table, so it short-circuits the rest of the doctor.
+    (define findings (release-gate-report (current-directory)))
+    (define failed?
+      (for/or ([finding (in-list findings)])
+        (string=? (cadr finding) "fail")))
+    (cond
+      [json?
+       (write-json (for/list ([finding (in-list findings)])
+                     (hasheq 'id (car finding) 'status (cadr finding) 'detail (caddr finding))))
+       (newline)]
+      [else
+       (for ([finding (in-list findings)])
+         (printf "~a\t~a\t~a\n" (car finding) (cadr finding) (caddr finding)))])
+    (exit (if failed? 1 0)))
   (define raco (need-exe "raco"))
   (define report (doctor-jsexpr))
   (define all-problems (hash-ref report 'problems))
