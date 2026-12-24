@@ -40,8 +40,8 @@ The release has two surfaces: `glaze-<version>.zip` is the installable Racket
 source package; `glaze-<version>-<platform>-<architecture>.<extension>` files
 are **showcase application installers**, not separate distributions of the
 framework. Currently these are Windows x64 MSI, macOS arm64 DMG, Linux amd64
-DEB and Linux x86_64 RPM/AppImage. We do not imply an Intel macOS binary or
-other architectures that the matrix does not actually build.
+DEB and Linux x86_64 RPM/AppImage. Intel macOS is not built or released;
+no other architecture is implied that the matrix does not actually build.
 
 Every published binary is version-pinned. The single `SHA256SUMS` lists the
 hashes of all six published downloads; per-file checksum sidecars stay in

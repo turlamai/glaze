@@ -35,7 +35,7 @@ Scribble manual (`raco docs glaze`) and summarized in the
 | `.zip` / `.tar.gz` | Portable fallback | Produced when an installer toolchain is absent; replace-atomic install plan fits this shape |
 | `.msi` | Windows install/upgrade | WiX; stable `UpgradeCode`, rotating `ProductCode` |
 
-| `.dmg` | macOS drag-install | Apple Silicon by default in Glaze's own matrix; do not claim Intel without building it |
+| `.dmg` | macOS drag-install | Apple silicon only; Intel macOS is not built |
 | `.deb` / `.rpm` / `.AppImage` | Linux | One FHS payload feeds all three; the package manager owns install/upgrade for deb/rpm |
 | Signed update manifest | Update discovery | Separate from OS signing; see below |
 
