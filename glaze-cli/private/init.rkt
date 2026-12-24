@@ -5,7 +5,8 @@
 ;; native acceptance script are one versioned template.
 
 (require racket/file
-         glaze/private/schema-snapshot)
+         glaze/private/schema-snapshot
+         glaze-cli/private/release-kit)
 
 (provide init-project)
 
@@ -75,10 +76,13 @@ AGENTS
 VERIFY
   )
 
-(define (init-project name)
+(define (init-project name #:updates? [updates? #t])
   (printf "Creating Glaze project: ~a\n" name)
   (make-directory* name)
   (make-directory* (build-path name "public"))
+  ;; The release kit (version carriers, CI, release workflow, signing
+  ;; scripts, updater test) is part of the scaffold, not a later step.
+  (write-release-kit! name name #:updates? updates?)
   (write-file (build-path name "main.rkt")
               (string-append "#lang racket/base\n\n"
                              "(require racket/runtime-path\n"
@@ -100,6 +104,10 @@ VERIFY
   (write-file
    (build-path name "public" "desktop.css")
    ":root {\n  color-scheme: light dark;\n  font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", system-ui, sans-serif;\n  --surface: #ffffff;\n  --chrome: #f3f4f6;\n  --ink: #202124;\n  --border: #d1d5db;\n}\n@media (prefers-color-scheme: dark) {\n  :root {\n    --surface: #202124;\n    --chrome: #292b30;\n    --ink: #e8eaed;\n    --border: #484b52;\n  }\n}\n* { box-sizing: border-box; }\nhtml, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }\nbody {\n  display: grid;\n  grid-template-rows: auto minmax(0, 1fr) auto;\n  background: var(--surface);\n  color: var(--ink);\n}\n.toolbar, .status {\n  min-width: 0;\n  padding: .5rem 1rem;\n  overflow-wrap: anywhere;\n  background: var(--chrome);\n}\n.toolbar { border-bottom: 1px solid var(--border); font-weight: 600; }\n.status { border-top: 1px solid var(--border); }\n.workspace { min-width: 0; min-height: 0; overflow: auto; padding: 1rem; overflow-wrap: anywhere; }\n.workspace:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }\nh1 { margin: 0 0 .5rem; font-size: 1.5rem; }\np { margin: 0; }\n@media (forced-colors: active) {\n  .toolbar, .status { border-color: CanvasText; }\n}\n")
-  (write-file (build-path name "AGENTS.md") agent-instructions)
+  (write-file (build-path name "AGENTS.md")
+              (string-append agent-instructions "\n" agents-release-section))
   (write-file (build-path name "verify.rkt") verification-template)
-  (printf "Done! Run:\n  cd ~a\n  racket main.rkt\n\nOr use:\n  cd ~a\n  raco glaze dev\n" name name))
+  (printf "Done! Run:\n  cd ~a\n  racket main.rkt\n\nOr use:\n  cd ~a\n  raco glaze dev\n" name name)
+  (printf "\nRelease kit generated: run scripts/update-keys.sh and store its private key\n")
+  (displayln "as the UPDATE_ED25519_PRIVATE_KEY repository secret, then check with:")
+  (displayln "  raco glaze doctor --release"))

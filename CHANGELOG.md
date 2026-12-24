@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `raco glaze init` now generates a complete release kit: `VERSION`, `info.rkt`
+  (version carriers for `check-release-version`), `CHANGELOG.md`, a README
+  Install section, `scripts/update-keys.sh`, `scripts/make-update-manifest.sh`
+  (trust-root guarded), `tests/update-test.rkt`, a fail-closed
+  `app/update.rkt` + `shared/update.rktd` update client, and real
+  `.github/workflows/ci.yml` / `release.yml` (three-platform build on a `v*`
+  tag, Developer ID signing with fail-closed tag behaviour, signed update
+  feed, draft GitHub release). Pass `--without-updates` to leave out only the
+  in-app update client.
+- `raco glaze updater-keygen --pin-config <rktd> --key-id <id>` pins the public
+  key (`shared/update-public.pem`) and key id into the generated trust root.
+- `raco glaze doctor --release` runs the in-repository release gate: every kit
+  file present and wired, and the update trust root either fully unpinned
+  (skip) or fully configured (pass); a partial trust root fails.
+
 ### Fixed
 
 - Windows: `#:appearance 'system` now follows the user's "apps use light

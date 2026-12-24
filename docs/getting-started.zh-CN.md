@@ -37,9 +37,20 @@ myapp/
 ├── glaze-schema.json  # deterministic application API contract
 ├── AGENTS.md          # project-local edit and validation boundaries
 ├── verify.rkt         # independent native title/URL/PNG check
+├── VERSION、info.rkt、CHANGELOG.md   # check-release-version 读取的版本载体
+├── scripts/           # update-keys.sh（固定更新公钥）、make-update-manifest.sh（签名更新 feed）
+├── tests/update-test.rkt   # 更新客户端的信任根契约测试
+├── app/update.rkt     # 围绕托管 updater 的失败关闭检查/下载客户端
+├── shared/update.rktd # feed URL、key id、公钥（信任根）
+├── .github/workflows/ # ci.yml（预检）与 release.yml（构建、签名、草稿版本）
 └── public/
     └── index.html     # editable HTML/CSS/JS page
 ```
+
+发版套件是脚手架的一部分，不是后续步骤。首次打标签前运行 `scripts/update-keys.sh`，把它打印的私钥
+存为仓库 secret `UPDATE_ED25519_PRIVATE_KEY`，填好 `shared/update.rktd` 的 `feed-url`，并按
+`.github/workflows/release.yml` 头部列出的名字添加 macOS 签名 secret。只有套件完整、信任根一致时
+`raco glaze doctor --release` 才会通过。给 `init` 传 `--without-updates` 可只去掉应用内更新客户端。
 
 `glaze.rktd` 声明 `main.rkt` 模块和导出的 `api` 路由列表。启动留在 `module+ main`，使 schema 检查加载 API 时不会打开 GUI。
 

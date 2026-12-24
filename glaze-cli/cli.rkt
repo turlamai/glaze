@@ -2,6 +2,7 @@
 
 (require racket/list
          racket/match
+         racket/string
          glaze-cli/pkg
          glaze-cli/inspect
          glaze-cli/private/acceptance
@@ -33,6 +34,7 @@
   (displayln "  manifest-verify Verify a signed update manifest")
   (displayln "  install       Pin the glaze package to a revision and link it")
   (displayln "  doctor        Diagnose package/WebView readiness (--json for agents)")
+  (displayln "  doctor --release  Release gate: release kit complete, update trust root pinned")
   (displayln "  compliance    SBOM, third-party notices, and license audit (--json)")
   (displayln "  support-bundle  Redacted diagnostic ZIP for issue reports (--out FILE)")
   (displayln "  acceptance    Bounded headless acceptance evidence (--json, --out FILE)")
@@ -88,9 +90,10 @@
    (define rest (cdr args))
    (match cmd
      ["init"
-      (init-project (if (null? rest)
+      (init-project (if (or (null? rest) (string-prefix? (car rest) "--"))
                         "myapp"
-                        (car rest)))]
+                        (car rest))
+                    #:updates? (not (member "--without-updates" rest)))]
      ["dev" (dev-app)]
      ["inspect" (exit (run-inspect #:json? (member "--json" rest)))]
      ["schema" (exit (run-schema-command rest))]

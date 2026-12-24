@@ -125,9 +125,11 @@ A native desktop window opens using the default HTTP adapter, or native GLZ1 whe
 ## CLI Commands
 
 ```bash
-raco glaze init <name>       # Create a native Glaze desktop project
+raco glaze init <name>       # Create a native Glaze desktop project with CI,
+                             # release workflow and signed-update scaffold
 raco glaze inspect --json    # Read the project/edit/verification contract
 raco glaze doctor --json     # Diagnose package and native WebView readiness
+raco glaze doctor --release  # Release gate: kit complete, update trust root pinned
 raco glaze compliance --json # Generate SBOM, notices, and run the license audit
 raco glaze support-bundle    # Collect a redacted diagnostic ZIP for issue reports
 raco glaze acceptance --json # Emit bounded headless acceptance evidence

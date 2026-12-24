@@ -3,6 +3,7 @@
 ;; Update artifact and manifest signing command ownership.
 
 (require racket/file
+         racket/path
          racket/string
          glaze/signing
          glaze/update)
@@ -100,9 +101,19 @@
 (define (updater-keygen-command rest)
   (let loop ([args rest]
              [out "updater-keys"]
-             [password #f])
+             [password #f]
+             [pin-config #f]
+             [key-id #f])
     (cond
       [(null? args)
+       (unless (or (not pin-config) key-id)
+         (error 'updater-keygen "pinning a trust root needs --key-id (<product>-<year>-<month>)"))
+       (when (and pin-config (file-exists? (build-path (pin-root pin-config) "update-public.pem")))
+         (error
+          'updater-keygen
+          "shared/update-public.pem already exists; a pinned key is only replaced by a rotation release (remove the file to rotate deliberately)"
+          "pin-config"
+          pin-config))
        (make-directory* out)
        (define-values (priv pub)
          (signing-keygen #:private-key (build-path out "private.pem")
@@ -112,12 +123,58 @@
         "Updater Ed25519 keypair written:\n  private: ~a  (keep secret — signs update artifacts)\n  public:  ~a  (pin inside the app — verifies update artifacts)\n"
         priv
         pub)
-       (printf "public key fingerprint: ~a\n" (public-key-fingerprint pub))]
+       (printf "public key fingerprint: ~a\n" (public-key-fingerprint pub))
+       (when pin-config
+         (pin-trust-root! pin-config pub key-id)
+         (printf "Pinned the public key and key id in ~a\n" pin-config))]
       [(equal? (car args) "--out")
-       (loop (cddr args) (require-option-value 'updater-keygen "--out" args) password)]
+       (loop (cddr args)
+             (require-option-value 'updater-keygen "--out" args)
+             password
+             pin-config
+             key-id)]
       [(equal? (car args) "--password")
-       (loop (cddr args) out (require-option-value 'updater-keygen "--password" args))]
+       (loop (cddr args)
+             out
+             (require-option-value 'updater-keygen "--password" args)
+             pin-config
+             key-id)]
+      [(equal? (car args) "--pin-config")
+       (loop (cddr args)
+             out
+             password
+             (require-option-value 'updater-keygen "--pin-config" args)
+             key-id)]
+      [(equal? (car args) "--key-id")
+       (loop (cddr args)
+             out
+             password
+             pin-config
+             (require-option-value 'updater-keygen "--key-id" args))]
       [else (error 'updater-keygen "unexpected argument: ~a" (car args))])))
+
+;; `shared/update-public.pem` sits beside the generated `shared/update.rktd`.
+(define (pin-root config-path)
+  (or (path-only config-path) (current-directory)))
+
+;; The generated trust root (`shared/update.rktd`) names the public key file
+;; and the key id as `(field . "value")` entries; a fresh scaffold carries
+;; `#f` for both. Both are replaced together so the pair stays consistent.
+(define (pin-trust-root! config-path public-key key-id)
+  (unless (file-exists? config-path)
+    (error 'updater-keygen "the update config to pin does not exist" "pin-config" config-path))
+  (define text (file->string config-path))
+  (define (replace-field text field value)
+    (define pattern (pregexp (format "\\(~a \\. (?:\"[^\"]*\"|#f\\))" field)))
+    (unless (regexp-match? pattern text)
+      (error 'updater-keygen "the update config has no field to pin" "field" field))
+    (regexp-replace pattern text (format "(~a . \"~a\")" field value)))
+  (define pinned (replace-field (replace-field text 'public-key "update-public.pem") 'key-id key-id))
+  ;; Compute first, truncate last: a config that cannot be pinned keeps its
+  ;; previous content, and the key file is written only afterwards.
+  (call-with-output-file config-path #:exists 'truncate/replace (lambda (out) (display pinned out)))
+  (copy-file public-key (build-path (pin-root config-path) "update-public.pem") #t)
+  config-path)
 
 (define (manifest-sign-command rest)
   (let loop ([args rest]

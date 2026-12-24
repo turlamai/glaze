@@ -37,9 +37,23 @@ myapp/
 ├── glaze-schema.json  # deterministic application API contract
 ├── AGENTS.md          # project-local edit and validation boundaries
 ├── verify.rkt         # independent native title/URL/PNG check
+├── VERSION, info.rkt, CHANGELOG.md   # version carriers checked by check-release-version
+├── scripts/           # update-keys.sh (pin the update key), make-update-manifest.sh (sign the feed)
+├── tests/update-test.rkt   # trust-root contract of the update client
+├── app/update.rkt     # fail-closed check/download client around the managed updater
+├── shared/update.rktd # feed URL, key id, public key (the trust root)
+├── .github/workflows/ # ci.yml (preflight) and release.yml (build, sign, draft release)
 └── public/
     └── index.html     # editable HTML/CSS/JS page
 ```
+
+The release kit is part of the scaffold, not a later step. Before the first
+tag run `scripts/update-keys.sh`, store the printed private key as the
+repository secret `UPDATE_ED25519_PRIVATE_KEY`, fill `feed-url` in
+`shared/update.rktd`, and add the macOS signing secrets named in the header
+of `.github/workflows/release.yml`. `raco glaze doctor --release` passes only
+when every kit file is present and the trust root is consistent. Pass
+`--without-updates` to `init` to leave out only the in-app update client.
 
 `glaze.rktd` declares the `main.rkt` module and exported `api` route list. Keep application startup in `module+ main`, so loading the API for schema checks does not start the GUI.
 
