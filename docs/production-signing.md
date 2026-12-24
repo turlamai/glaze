@@ -16,7 +16,7 @@ Do not reuse one key for several jobs:
 | Windows app identity | Application publisher | Authenticode certificate + `signtool` |
 | Linux packages | Distribution channel | Repository signing / checksums chosen by the product; Glaze does not sign deb/rpm/AppImage |
 | Update manifests and artifacts | Application publisher | Pinned Ed25519 key (`raco glaze updater-keygen`), separate from OS identities |
-| Commercial entitlements | [Permit](https://github.com/turlamai/permit) | Permit issuer keys, never loaded by the desktop verifier |
+| Commercial entitlements | [Permit](https://github.com/turlamai-labs/permit) | Permit issuer keys, never loaded by the desktop verifier |
 
 Glaze signs code and verifies updates; it does not issue certificates, hold
 notary credentials, rotate keys for you, or provide a signing service.

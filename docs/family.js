@@ -1,7 +1,7 @@
-/* site-kit v1.2.0 — generated from github.com/turlamai/site-kit; do not edit per-site. */
+/* site-kit v1.3.0 — generated from github.com/turlamai-labs/site-kit; do not edit per-site. */
 /* ============================================================
    site-kit family.js — shared engine for jrtx.site family sites
-   Single source of truth: github.com/turlamai/site-kit
+   Single source of truth: github.com/turlamai-labs/site-kit
    Three engines, zero dependencies:
      1. Theme   — follow system, manual override persisted per-site
      2. I18N    — follow browser locale, manual override persisted,
@@ -212,7 +212,7 @@
 
     /* ================= 3. Download resolver ================= */
     /* Config (id="kit-download"):
-         { "repo": "turlamai/<name>",
+         { "repo": "turlamai-labs/<name>",
            "assets": { "mac": "<name>-{v}-macos-{arch}.dmg", ... },
            "archMap": { "linux": { "x64": "x86_64", "arm64": "aarch64" } } }
        Patterns may use {v} (version, no leading v) and {arch}.

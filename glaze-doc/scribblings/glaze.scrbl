@@ -48,7 +48,7 @@ A Glaze application is @bold{native-GUI only}. If its native WebView cannot
 start, application startup fails with platform-specific installation or repair
 guidance. Glaze never substitutes a system-browser tab for the desktop window.
 
-The @hyperlink["https://github.com/turlamai/glaze/blob/main/docs/getting-started.md"]{canonical first-app guide}
+The @hyperlink["https://github.com/turlamai-labs/glaze/blob/main/docs/getting-started.md"]{canonical first-app guide}
 covers the generated @filepath{glaze.rktd}, typed Racket route, generated
 JavaScript caller, schema baseline, native-window verification and build.
 Generated startup belongs inside @racket[module+ main], not at the top level.
@@ -840,7 +840,7 @@ exposes @tt{glaze.hello()} / @tt{glaze.invoke(path, args, opts)} /
 message-handler transport (@secref["native-transport"]) dispatches the same
 envelopes through the WebView's message handler, with no TCP port.
 
-The protocol is aligned with @hyperlink["https://github.com/turlamai/keel"]{keel},
+The protocol is aligned with @hyperlink["https://github.com/turlamai-labs/keel"]{keel},
 the transport-neutral application contract shared with Rivet: every invoke
 response names its terminal @racket['outcome]
 (@racket["succeeded"] / @racket["failed"] / @racket["cancelled"] /
@@ -1714,5 +1714,5 @@ fail, never fall back to a browser window.}
 
 @filepath{docs/api-stability.md} owns the stability tiers and the deprecation
 shim ledger; @filepath{docs/README.md} routes the canonical guides;
-@hyperlink["https://github.com/turlamai/glaze"]{github.com/turlamai/glaze}
+@hyperlink["https://github.com/turlamai-labs/glaze"]{github.com/turlamai-labs/glaze}
 hosts the source and the issue tracker.

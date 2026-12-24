@@ -780,7 +780,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Removed the built-in RSA product-licensing module and the `raco glaze keygen` /
   `raco glaze license` commands. Product entitlement is deliberately outside
   Glaze's framework boundary; applications may compose with
-  [Permit](https://github.com/turlamai/permit) or another independent
+  [Permit](https://github.com/turlamai-labs/permit) or another independent
   entitlement library instead of framework-owned business policy. Glaze does
   not depend on Permit.
 
@@ -965,7 +965,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - **keel integration** — glaze is the first consumer of
-  [keel](https://github.com/turlamai/keel), the transport-neutral
+  [keel](https://github.com/turlamai-labs/keel), the transport-neutral
   application contract shared with Rivet:
   - the app lifecycle state machine validates every transition against
     keel's lifecycle contract; every exit (startup and on-ready failures
@@ -992,7 +992,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - **GLZ1 bridge protocol** (`glaze/bridge`), the first slice of the 1.0
   runtime kernel (docs/architecture-1.0.md, and the working proposal for
-  the shared core in turlamai/rivet#196):
+  the shared core in turlamai-labs/rivet#196):
   - `GET /glaze/hello` — protocol version + route manifest, so a frontend
     that disagrees with the backend fails at connect time;
   - `POST /glaze/invoke` — a versioned request envelope
