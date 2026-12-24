@@ -32,6 +32,8 @@
          "private/win32-arch.rkt")
 
 (provide build-app
+         cli-exe-name
+         cli-exe-dest
          default-entry-template
          platform-backend-modules
          make-linux-installer
@@ -94,6 +96,10 @@
 ;;                  Windows upgrade and uninstall identities
 ;;   #:icon     — optional .ico (Windows) / .icns (macOS) / .png (Linux packages)
 ;;   #:out-dir  — output directory for the distribution (default "dist")
+;;   #:cli      — optional agent CLI entry module. Built as a second
+;;                standalone executable named <name>-cli and placed beside
+;;                the app executable (inside the .app bundle on macOS), so
+;;                every installer format and archive ships it with the app
 ;;   #:embed-dlls? — Windows only: embed DLLs into a single .exe (default #f)
 ;;   #:sign     — code-signing identity / certificate spec:
 ;;                macOS: a codesign identity ("-" for ad-hoc, or
@@ -157,7 +163,8 @@
                    #:installer-license [installer-license #f]
                    #:installer-banner [installer-banner #f]
                    #:installer-dialog [installer-dialog #f]
-                   #:replace-upgrade-codes [replace-upgrade-codes '()])
+                   #:replace-upgrade-codes [replace-upgrade-codes '()]
+                   #:cli [cli #f])
   (define entry-path
     (if (path? entry)
         entry
@@ -282,6 +289,11 @@
       (collection-file-path "WebView2Loader.dll" "glaze" "native" (webview2-loader-subdir)))
     (copy-file loader-src (build-path out-dir-path "WebView2Loader.dll") #t))
 
+  ;; Agent CLI: the product's programmatic entry ships as a second executable
+  ;; beside the app. Staged before signing and installers so each format
+  ;; harvests it with the rest of the dist.
+  (define cli-exe-path (and cli (stage-cli-into-dist project-dir out-dir-path app-name os cli)))
+
   ;; macOS post-processing: customize the bundle's Info.plist if produced.
   (when (eq? os 'macosx)
     (post-process-macos-bundle out-dir-path app-name icon-path version))
@@ -292,6 +304,11 @@
   ;; a missing TOOL degrades with a warning, matching the installer steps.
   (when sign
     (sign-dist os out-dir-path app-name sign entitlements (not no-hardened-runtime?) timestamp-url))
+  ;; The CLI executable is not part of the .app's main executable, so the
+  ;; Windows file signer must cover it explicitly (macOS covers it inside
+  ;; sign-macos-bundle; Linux has no standard signing scheme).
+  (when (and sign cli-exe-path (eq? os 'windows))
+    (sign-windows-file cli-exe-path sign timestamp-url))
 
   ;; Optional installer step. Each platform helper probes for the required
   ;; external tooling and warns (without failing the build) when it's absent;
@@ -408,3 +425,98 @@
 (define (delete-the-generated-entry p)
   (when (file-exists? p)
     (delete-file p)))
+
+;; ---- Agent CLI staging ----
+
+;; The shipped CLI is always <name>-cli(.exe); linux-package derives the
+;; /usr/bin wrapper name from it.
+(define (cli-exe-name app-name)
+  (string-append app-name "-cli"))
+
+;; Where the app's own executable sits in a finished dist. raco distribute
+;; puts the launcher at the top level on Windows and under bin/ on Unix, but
+;; the exact shape has varied across Racket versions, so locate it instead of
+;; assuming. Raises when the dist has no app executable.
+(define (app-exe-dir out-dir app-name os)
+  (define exe-name
+    (if (eq? os 'windows)
+        (string-append app-name ".exe")
+        app-name))
+  (define candidates (list out-dir (build-path out-dir "bin")))
+  (or (for/or ([dir (in-list candidates)]
+               #:when (and (directory-exists? dir) (file-exists? (build-path dir exe-name))))
+        dir)
+      (error 'build-app "app executable not found in ~a" out-dir)))
+
+;; Destination of the shipped CLI inside the distribution: beside the app
+;; executable, which is also what every installer format harvests. On macOS
+;; the app executable lives in the bundle, so the CLI lands inside the bundle
+;; and the dmg and bundle signing cover it.
+(define (cli-exe-dest out-dir app-name os)
+  (define name
+    (if (eq? os 'windows)
+        (string-append (cli-exe-name app-name) ".exe")
+        (cli-exe-name app-name)))
+  (define dir
+    (if (eq? os 'macosx)
+        (build-path out-dir (string-append app-name ".app") "Contents" "MacOS")
+        (app-exe-dir out-dir app-name os)))
+  (build-path dir name))
+
+;; Locate a distributed launcher: distribute may place it at the top level
+;; or under bin/, matching the layout app-exe-dir probes.
+(define (find-distributed-exe scratch exe-name os)
+  (define name
+    (if (eq? os 'windows)
+        (string-append exe-name ".exe")
+        exe-name))
+  (define candidates (list (build-path scratch name) (build-path scratch "bin" name)))
+  (or (findf file-exists? candidates)
+      (error 'build-app "distributed CLI executable not found under ~a" scratch)))
+
+;; Build `cli` as a standalone executable and move it into the dist. `raco
+;; exe` alone yields a launcher tied to the build machine's Racket; a
+;; distribute into a scratch tree patches a copy to the relative lib/ layout,
+;; and the scratch tree is discarded because the dist already carries the same
+;; runtime. Only the executable moves, so a CLI entry must not depend on
+;; define-runtime-path files (they would stay behind in the scratch tree).
+;; Returns the destination path.
+(define (stage-cli-into-dist project-dir out-dir app-name os cli)
+  (define cli-path
+    (if (path? cli)
+        cli
+        (string->path cli)))
+  (unless (file-exists? cli-path)
+    (error 'build-app "CLI entry file not found: ~a" cli-path))
+  (define cli-abs (path->complete-path cli-path))
+  (define exe-name (cli-exe-name app-name))
+  (define built
+    (build-path project-dir
+                (if (eq? os 'windows)
+                    (string-append exe-name ".exe")
+                    exe-name)))
+  (dynamic-wind
+   void
+   (lambda ()
+     (define racket (find-racket-bin))
+     (unless (apply system* racket (list "exe" "-o" (path->string built) (path->string cli-abs)))
+       (error 'build-app "raco exe failed for the CLI entry ~a" cli-abs))
+     ;; raco exe emits a read-only launcher; distribute rewrites its copy.
+     (file-or-directory-permissions built
+                                    (bitwise-ior (file-or-directory-permissions built 'bits)
+                                                 user-write-bit))
+     (define scratch (make-temporary-file "glaze-cli-~a" 'directory))
+     (dynamic-wind
+      void
+      (lambda ()
+        (unless (apply system* racket (list "distribute" (path->string scratch) (path->string built)))
+          (error 'build-app "raco distribute failed for the CLI entry ~a" cli-abs))
+        (define dest (cli-exe-dest out-dir app-name os))
+        (make-directory* (path-only dest))
+        (copy-file (find-distributed-exe scratch exe-name os) dest #t)
+        (fprintf (current-error-port) "[glaze] shipped agent CLI: ~a\n" dest)
+        dest)
+      (lambda () (delete-directory/files scratch))))
+   (lambda ()
+     (when (file-exists? built)
+       (delete-file built)))))

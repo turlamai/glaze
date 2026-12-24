@@ -284,3 +284,32 @@
    (lambda ()
      (delete-directory/files stage-root)
      (delete-directory/files stage-dist))))
+
+;; The shipped agent CLI (<app>-cli in the dist's bin/) gets a /usr/bin
+;; wrapper and an rpm %files entry; a dist without it stages no wrapper.
+(let ([dist (make-temporary-file "glaze-cli-stage-~a" 'directory)])
+  (dynamic-wind
+   void
+   (lambda ()
+     (define bin (build-path dist "bin"))
+     (make-directory* bin)
+     (call-with-output-file (build-path bin "CliApp") (lambda (out) (display "#!/bin/sh\n" out)))
+     (define (touch name)
+       (call-with-output-file (build-path bin name) (lambda (out) (display "#!/bin/sh\n" out))))
+     (define plain (linux-staging-tree dist "CliApp"))
+     (check-false (file-exists? (build-path plain "usr" "bin" "CliApp-cli"))
+                  "no CLI wrapper without a shipped CLI")
+     (delete-directory/files plain)
+     (touch "CliApp-cli")
+     (define with-cli (linux-staging-tree dist "CliApp"))
+     (check-true (string-contains? (file->string (build-path with-cli "usr" "bin" "CliApp-cli"))
+                                   "exec /usr/lib/CliApp/bin/CliApp-cli \"$@\"")
+                 "the CLI wrapper targets the staged runtime tree")
+     (check-true (file-exists? (build-path with-cli "usr" "lib" "CliApp" "bin" "CliApp-cli"))
+                 "the CLI executable itself is staged in the runtime tree")
+     (check-true
+      (string-contains? (rpm-spec "CliApp" "1.0.0" "Pub" with-cli "64x64" #:extra-bin '("CliApp-cli"))
+                        "/usr/bin/CliApp-cli")
+      "the rpm %files list names the CLI wrapper")
+     (delete-directory/files with-cli))
+   (lambda () (delete-directory/files dist))))

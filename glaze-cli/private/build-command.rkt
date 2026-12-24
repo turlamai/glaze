@@ -38,28 +38,33 @@
 ;;   --replace-upgrade-code <g>   Windows MSI: UpgradeCode of a product from
 ;;                                 another installer family; installing this
 ;;                                 package uninstalls it first (repeatable)
+;;   --cli <path>         agent CLI entry shipped beside the app (build-app)
+;;
+;; Returns sixteen values; the last is the --cli entry (or #f).
 (define (parse-build-opts rest)
-  ;; Extract installer identity separately so the established positional
-  ;; parser below stays backward compatible and these options can appear in
-  ;; any order.
-  (define-values (publisher identifier filtered-rest)
+  ;; Extract installer identity and the CLI entry separately so the
+  ;; established positional parser below stays backward compatible and these
+  ;; options can appear in any order.
+  (define-values (publisher identifier cli filtered-rest)
     (let extract ([args rest]
                   [publisher #f]
                   [identifier #f]
+                  [cli #f]
                   [kept '()])
       (match args
-        [(list* "--publisher" value more) (extract more value identifier kept)]
-        [(list* "--identifier" value more) (extract more publisher value kept)]
+        [(list* "--publisher" value more) (extract more value identifier cli kept)]
+        [(list* "--identifier" value more) (extract more publisher value cli kept)]
+        [(list* "--cli" value more) (extract more publisher identifier value kept)]
         ;; The installer asset flags parse separately (parse-installer-assets,
         ;; parse-replace-upgrade-codes); swallow them and their values here so
         ;; the positional loop below never sees them.
-        [(list* "--dmg-background" _ more) (extract more publisher identifier kept)]
-        [(list* "--installer-license" _ more) (extract more publisher identifier kept)]
-        [(list* "--installer-banner" _ more) (extract more publisher identifier kept)]
-        [(list* "--installer-dialog" _ more) (extract more publisher identifier kept)]
-        [(list* "--replace-upgrade-code" _ more) (extract more publisher identifier kept)]
-        [(cons value more) (extract more publisher identifier (cons value kept))]
-        ['() (values publisher identifier (reverse kept))])))
+        [(list* "--dmg-background" _ more) (extract more publisher identifier cli kept)]
+        [(list* "--installer-license" _ more) (extract more publisher identifier cli kept)]
+        [(list* "--installer-banner" _ more) (extract more publisher identifier cli kept)]
+        [(list* "--installer-dialog" _ more) (extract more publisher identifier cli kept)]
+        [(list* "--replace-upgrade-code" _ more) (extract more publisher identifier cli kept)]
+        [(cons value more) (extract more publisher identifier cli (cons value kept))]
+        ['() (values publisher identifier cli (reverse kept))])))
   (let loop ([args filtered-rest]
              [name #f]
              [version #f]
@@ -90,7 +95,8 @@
                notarize
                (reverse schemes)
                publisher
-               identifier)]
+               identifier
+               cli)]
       [(and (equal? (car args) "--name") (pair? (cdr args)))
        (loop (cddr args)
              (cadr args)
@@ -343,7 +349,8 @@
                   notarize
                   schemes
                   publisher
-                  identifier)
+                  identifier
+                  cli)
     (parse-build-opts rest))
   (define-values (dmg-background installer-license installer-banner installer-dialog)
     (parse-installer-assets rest))
@@ -373,5 +380,6 @@
                #:installer-license installer-license
                #:installer-banner installer-banner
                #:installer-dialog installer-dialog
-               #:replace-upgrade-codes replace-upgrade-codes))
+               #:replace-upgrade-codes replace-upgrade-codes
+               #:cli cli))
   (printf "Done. Distribution in: ~a\n" dist-path))

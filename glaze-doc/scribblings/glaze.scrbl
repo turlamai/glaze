@@ -1519,12 +1519,22 @@ bundle at build time.
           [#:no-hardened-runtime? no-hardened-runtime? boolean? #f]
           [#:timestamp-url timestamp-url (or/c #f string?) #f]
           [#:notarize-profile notarize-profile (or/c #f string?) #f]
-          [#:url-schemes url-schemes list? '()])
+          [#:url-schemes url-schemes list? '()]
+          [#:cli cli (or/c #f string? path?) #f])
          path?]{
 Builds and distributes the application with @exec{raco exe} and
 @exec{raco distribute}. Windows GUI builds use @exec{raco exe --gui}, so they
 may not have a visible console; this is why native WebView startup failures
 also attempt an OS-level error dialog.
+
+@scheme{#:cli} names an agent CLI entry module. It is built as a second
+standalone executable named @tt{<name>-cli} and placed beside the app
+executable: at the top of the dist on Windows, under @filepath{bin/} on Linux
+(with a @filepath{/usr/bin/<name>-cli} wrapper in deb, rpm and AppImage
+packages), and inside the @tt{.app} bundle on macOS so the dmg and the bundle
+signature cover it. Windows signing signs it explicitly. The CLI entry must
+not depend on @scheme{define-runtime-path} files: only the executable is
+moved into the dist.
 
 Installer-toolchain absence may degrade an installer request to an archive
 with a loud warning. That packaging fallback is unrelated to runtime startup:

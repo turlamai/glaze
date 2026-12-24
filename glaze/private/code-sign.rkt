@@ -148,6 +148,25 @@
     (for ([p (in-directory lib-dir)]
           #:when (file-exists? p))
       (apply system*/exit-code codesign (append common-args (list (path->string p))))))
+  ;; 1b. sibling executables in Contents/MacOS (the shipped agent CLI): nested
+  ;;     code the bundle signature does not cover, so sign each explicitly
+  ;;     with the main executable's entitlements — the Racket runtime in it
+  ;;     needs the same allow-jit entitlement under hardened runtime.
+  (define macos-dir (build-path bundle "Contents" "MacOS"))
+  (when (directory-exists? macos-dir)
+    (for ([p (in-directory macos-dir)]
+          #:when (and (file-exists? p) (not (equal? p main-exe))))
+      (file-or-directory-permissions p
+                                     (bitwise-ior (file-or-directory-permissions p 'bits)
+                                                  user-write-bit))
+      (apply system*/exit-code
+             codesign
+             (append common-args
+                     (if effective-entitlements-path
+                         (list "--entitlements"
+                               (path->string (path->complete-path effective-entitlements-path)))
+                         '())
+                     (list (path->string p))))))
   ;; 2. the bundle itself: signs the main executable and seals resources.
   (define args
     (append common-args

@@ -92,7 +92,14 @@
    (if (non-empty-string? publisher) publisher "Unknown maintainer")
    app-name))
 
-(define (rpm-spec app-name version publisher staging-root [icon-bucket "64x64"])
+;; `extra-bin` lists additional staged /usr/bin names (the shipped agent
+;; CLI wrapper); each must exist in the staging tree or rpmbuild fails.
+(define (rpm-spec app-name
+                  version
+                  publisher
+                  staging-root
+                  [icon-bucket "64x64"]
+                  #:extra-bin [extra-bin '()])
   (format #<<SPECEOF
 Name: ~a
 Version: ~a
@@ -108,7 +115,7 @@ BuildArch: ~a
 mkdir -p %{buildroot}
 cp -a ~a/usr %{buildroot}/
 %files
-/usr/bin/~a
+/usr/bin/~a~a
 /usr/lib/~a
 /usr/share/applications/~a.desktop
 /usr/share/icons/hicolor/~a/apps/~a.png
@@ -121,6 +128,9 @@ SPECEOF
           (if (non-empty-string? publisher) publisher "unknown")
           (path->string staging-root)
           app-name
+          (apply string-append
+                 (for/list ([name (in-list extra-bin)])
+                   (format "\n/usr/bin/~a" name)))
           app-name
           app-name
           icon-bucket
