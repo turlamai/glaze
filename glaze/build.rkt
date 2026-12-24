@@ -195,10 +195,8 @@
   ;; macOS is Apple silicon only (owner decision of 2026-12-24): macOS 26 is
   ;; the last macOS for Intel Macs, so an Intel Mac refuses to build instead
   ;; of producing a binary the family neither tests nor releases.
-  (when (and (eq? (system-type 'os) 'macosx)
-             (eq? (system-type 'arch) 'x86_64))
-    (error 'build-app
-           "Glaze builds for Apple silicon Macs only; this Mac has an Intel processor"))
+  (when (and (eq? (system-type 'os) 'macosx) (eq? (system-type 'arch) 'x86_64))
+    (error 'build-app "Glaze builds for Apple silicon Macs only, with the arm64 Racket; this Racket reports x86_64 (an Intel Mac, or an x64 Racket on an Apple silicon Mac)"))
 
   ;; Generate an entry wrapper in a temp location that requires the user's
   ;; main plus glaze, and re-exports nothing. We write it next to the entry so
