@@ -1,4 +1,4 @@
-/* site-kit v1.3.0 — generated from github.com/turlamai-labs/site-kit; do not edit per-site. */
+/* site-kit v1.3.1 — generated from github.com/turlamai-labs/site-kit; do not edit per-site. */
 /* ============================================================
    site-kit family.css — jrtx.site family design system
    Single source of truth: github.com/turlamai-labs/site-kit
@@ -85,6 +85,18 @@ body {
     background: var(--kit-bg);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    /* Sticky-footer skeleton: kit pages are nav / main / footer children of
+       body. The column flex plus the grow rule on main keep the footer at the
+       viewport bottom when the page itself is shorter than one screen (tall
+       displays), without pinning it over content when the page scrolls. */
+    min-height: 100vh;
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+}
+
+body > main {
+    flex: 1 1 auto;
 }
 
 /* Family-wide link policy: never the browser-default blue underline.
