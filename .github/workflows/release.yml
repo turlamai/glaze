@@ -376,35 +376,46 @@ jobs:
     runs-on: macOS-latest
     timeout-minutes: 25
     env:
-      APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
-      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-      APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
-      APPLE_NOTARY_PROFILE: ${{ secrets.APPLE_NOTARY_PROFILE }}
-      APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
-      APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
-      APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+      # The family's Apple signing kit (the same five secrets as every
+      # product repository; the keys vault's apple-developer/README.md is
+      # the source). The identity name is resolved from the imported
+      # certificate below; the notary profile is stored with the ASC key.
+      MACOS_SIGNING_CONFIGURED: ${{ secrets.DEVELOPER_ID_P12_B64 != '' && secrets.ASC_KEY_P8_B64 != '' }}
+      APPLE_NOTARY_PROFILE: ASC_NOTARY
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Import Apple signing certificate
-        if: env.APPLE_CERTIFICATE_BASE64 != ''
+        if: env.MACOS_SIGNING_CONFIGURED == 'true'
         shell: bash
+        env:
+          DEVELOPER_ID_P12_B64: ${{ secrets.DEVELOPER_ID_P12_B64 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
         run: |
           set -euo pipefail
-          echo "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          echo "$DEVELOPER_ID_P12_B64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
           security create-keychain -p actions build.keychain
           security default-keychain -s build.keychain
           security unlock-keychain -p actions build.keychain
-          security import "$RUNNER_TEMP/cert.p12" -k build.keychain             -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:             -s -k actions build.keychain
+          security import "$RUNNER_TEMP/cert.p12" -k build.keychain -P "$DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k actions build.keychain
+          identity="$(security find-identity -v -p codesigning build.keychain | grep 'Developer ID Application' | head -1 | sed -E 's/^[^"]*"(.*)"$/\1/')"
+          test -n "$identity"
+          echo "APPLE_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
 
       - name: Store notary credentials
-        if: env.APPLE_NOTARY_APPLE_ID != ''
+        if: env.MACOS_SIGNING_CONFIGURED == 'true'
         shell: bash
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_B64: ${{ secrets.ASC_KEY_P8_B64 }}
         run: |
           set -euo pipefail
-          xcrun notarytool store-credentials "$APPLE_NOTARY_PROFILE"             --apple-id "$APPLE_NOTARY_APPLE_ID"             --team-id "$APPLE_NOTARY_TEAM_ID"             --password "$APPLE_NOTARY_PASSWORD"
+          echo "$ASC_KEY_P8_B64" | base64 --decode > "$RUNNER_TEMP/asc.p8"
+          xcrun notarytool store-credentials "$APPLE_NOTARY_PROFILE" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --key "$RUNNER_TEMP/asc.p8"
+          rm -f "$RUNNER_TEMP/asc.p8"
 
       # This release is explicitly named macos-arm64. A runner label
       # migration must fail instead of silently mislabeling an Intel DMG.
@@ -436,7 +447,7 @@ jobs:
           if [ -n "${APPLE_SIGN_IDENTITY:-}" ]; then
             args+=(--sign "$APPLE_SIGN_IDENTITY")
           fi
-          if [ -n "${APPLE_NOTARY_PROFILE:-}" ]; then
+          if [ "$MACOS_SIGNING_CONFIGURED" = true ]; then
             args+=(--notarize-profile "$APPLE_NOTARY_PROFILE")
           fi
           raco glaze build "${args[@]}"
