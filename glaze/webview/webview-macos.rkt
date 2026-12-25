@@ -404,28 +404,33 @@
 ;; FIFO keeps per-window delivery order stable.
 (define deliver-queue (make-async-channel #f))
 
+;; Delivers everything queued and reports whether it delivered anything, so
+;; the pump can keep turning quickly while the bridge is busy.
 (define (drain-deliveries!)
-  (let loop ()
+  (let loop ([delivered? #f])
     (define v (async-channel-try-get deliver-queue))
-    (when v
-      (define wv (car v))
-      (unless (unbox (mac:webview-closed?-box wv))
-        (with-handlers ([exn:fail? (lambda (_) (void))])
-          (tellv (mac:webview-webview wv)
-                 evaluateJavaScript:
-                 (->nsstring (native-delivery-js (cdr v)))
-                 completionHandler:
-                 #:type _id
-                 #f)))
-      (loop))))
+    (if v
+        (let ([wv (car v)])
+          (unless (unbox (mac:webview-closed?-box wv))
+            (with-handlers ([exn:fail? (lambda (_) (void))])
+              (tellv (mac:webview-webview wv)
+                     evaluateJavaScript:
+                     (->nsstring (native-delivery-js (cdr v)))
+                     completionHandler:
+                     #:type _id
+                     #f)))
+          (loop #t))
+        delivered?)))
 
 (define (drain-scheme-responses!)
-  (let loop ()
+  (let loop ([served? #f])
     (define respond! (async-channel-try-get scheme-response-queue))
-    (when respond!
-      (with-handlers ([exn:fail? (lambda (_) (void))])
-        (respond!))
-      (loop))))
+    (if respond!
+        (begin
+          (with-handlers ([exn:fail? (lambda (_) (void))])
+            (respond!))
+          (loop #t))
+        served?)))
 
 ;; ---- menu bar ----
 ;; Custom menus ride on the standard NSApp main menu (the Edit/Window menus
@@ -657,7 +662,7 @@
   (or (and appkit (get-ffi-obj "NSDefaultRunLoopMode" appkit _id (lambda () #f)))
       ;; Fallback for unusual AppKit builds that do not export the global.
       (tell (tell NSString alloc) initWithUTF8String: #:type _string "NSDefaultRunLoopMode")))
-(define (pump-once)
+(define (pump-once [dwell dwell-secs])
   (define pool (tell (tell NSAutoreleasePool alloc) init))
   (define app (tell NSApplication sharedApplication))
   (define event
@@ -668,7 +673,7 @@
           NSAnyEventMask
           untilDate:
           #:type _id
-          (tell NSDate dateWithTimeIntervalSinceNow: #:type _double 0.01)
+          (tell NSDate dateWithTimeIntervalSinceNow: #:type _double (* 0.2 dwell))
           inMode:
           #:type _id
           default-runloop-mode
@@ -683,7 +688,7 @@
         default-runloop-mode
         beforeDate:
         #:type _id
-        (tell NSDate dateWithTimeIntervalSinceNow: #:type _double (- dwell-secs 0.01)))
+        (tell NSDate dateWithTimeIntervalSinceNow: #:type _double (- dwell 0.01)))
   (tellv pool drain))
 
 ;; ---- shared pump lifecycle ----
@@ -708,6 +713,15 @@
   (call-with-semaphore pump-lock (lambda () (set! open-windows (max 0 (sub1 open-windows))))))
 
 (define (pump-forever)
+  ;; The idle dwell (about 50 ms an iteration) is what composites the page,
+  ;; but a bridge round trip crosses the pump more than once, so while the
+  ;; bridge is busy the pump turns over in about a millisecond and only
+  ;; yields to the scheduler in between (the threads that answer a frame are
+  ;; Racket threads on this same OS thread). Half a second after the last
+  ;; bridge activity the idle dwell returns.
+  (define last-active-ms 0)
+  (define (since-activity)
+    (- (current-inexact-milliseconds) last-active-ms))
   (let loop ()
     (define keep-going?
       (call-with-semaphore pump-lock
@@ -721,8 +735,9 @@
       ;; A dying pump thread is silent by default (no window left, no
       ;; exception surface): report, keep the loop alive, and let the
       ;; open-count check decide when to actually stop.
+      (define busy-dwell? (< (since-activity) 500))
       (with-handlers ([exn:fail? (lambda (e) ((current-glaze-error-reporter) e "glaze:pump"))])
-        (pump-once)
+        (pump-once (if busy-dwell? 0.001 dwell-secs))
         ;; Forward messages the run-loop callbacks stashed on their FFI
         ;; stack (see native-transport-message-deferred!), deliver pending
         ;; native-transport JavaScript (responses, event batches), and
@@ -735,13 +750,18 @@
                                    (native-wiring-transport w)))))
         ;; Each transport is registered under both its scheme and script
         ;; handlers; dispatch each transport only once per pump iteration.
+        (define activity? #f)
         (for ([t (in-list (remove-duplicates wirings eq?))])
-          (for ([raw (in-list (native-transport-take-deferred! t))])
+          (define raws (native-transport-take-deferred! t))
+          (unless (null? raws)
+            (set! activity? #t))
+          (for ([raw (in-list raws)])
             (native-transport-message! t raw)))
         ;; Serve resources stashed by the scheme callbacks, from full
         ;; Racket context.
         (define tasks (unbox scheme-task-stash))
         (unless (null? tasks)
+          (set! activity? #t)
           (set-box! scheme-task-stash '()))
         (for ([wt (in-list tasks)])
           (define wiring (car wt))
@@ -751,12 +771,20 @@
                                        (with-handlers ([exn:fail? (lambda (_) (void))])
                                          (respond-scheme-status! task 404)))])
             (serve-scheme-task! wiring task)))
-        (drain-deliveries!)
-        (drain-scheme-responses!))
+        (when (or (drain-deliveries!) (drain-scheme-responses!))
+          (set! activity? #t))
+        (when activity?
+          (set! last-active-ms (current-inexact-milliseconds))))
       ;; Mandatory scheduler yield: when an event or runloop source is always
       ;; ready, the native calls return immediately and a yield-less loop would
       ;; monopolize the OS thread, starving every other Racket thread.
-      (sleep 0.005)
+      (define idle-for (since-activity))
+      (cond
+        ;; Right after activity: yield without sleeping so the thread hops
+        ;; that answer a frame finish in microseconds.
+        [(< idle-for 5) (sleep 0)]
+        [(< idle-for 500) (sleep 0.001)]
+        [else (sleep 0.005)])
       (loop))))
 
 (define (open-webview url
