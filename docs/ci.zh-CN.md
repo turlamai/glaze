@@ -55,8 +55,13 @@ raco glaze measure size --budget budgets.json
 
 ARM64：Apple Silicon、Linux ARM64 与 Windows ARM64 都使用原生 Racket 构建。
 Glaze 同时提供 `win-x64` 与 `win-arm64` `WebView2Loader.dll` 并按进程架构选择；
-x64 构建也可以在 ARM64 主机上以模拟方式运行。托管 Intel macOS runner 只做构建
-（没有 WindowServer 会话）；真实窗口的 Intel 证据需要桌面或自托管 runner。
+x64 构建也可以在 ARM64 主机上以模拟方式运行。macOS 只支持 Apple 芯片。
+
+Glaze 自己的 macOS CI job 运行在组织的自托管 Apple 芯片虚拟机 runner 上
+（`runs-on: [self-hosted, macos-vmpal]`，同一时间只跑一个 job，不接收 fork 的
+pull request）。该 runner 预装了 `~/tools/racket-<版本>`，访问不了
+`download.racket-lang.org`，因此 `setup-glaze` action 直接选用预装版本，不再安装
+Racket。
 
 无人值守 job 设置 `GLAZE_NO_STARTUP_DIALOG=1`，让 WebView 启动失败直接报错，
 而不是卡在系统对话框上。该变量只抑制对话框，不抑制失败。

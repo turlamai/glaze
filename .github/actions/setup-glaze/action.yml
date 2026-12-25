@@ -15,11 +15,35 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Install Racket
+    # Hosted runners get a fresh Racket. The organization's macOS VM runner
+    # cannot reach download.racket-lang.org and setup-racket needs sudo, so
+    # it selects a preinstalled version instead (its catalog points at the
+    # mirror). Add a new version to the VM before using it here.
+    - name: Install Racket (hosted runners)
+      if: runner.environment != 'self-hosted'
       uses: Bogdanp/setup-racket@2466913449df77df2bad149d1f2fc4e1ea4795dd # v1.15
       with:
         version: ${{ inputs.racket-version }}
         architecture: ${{ inputs.racket-architecture }}
+
+    - name: Select preinstalled Racket (self-hosted runners)
+      if: runner.environment == 'self-hosted'
+      shell: bash
+      run: |
+        racket_bin="$HOME/tools/racket-${{ inputs.racket-version }}/bin"
+        test -x "$racket_bin/racket" || { echo "::error::$racket_bin/racket is not installed on this runner"; exit 1; }
+        echo "$racket_bin" >> "$GITHUB_PATH"
+
+    # A persistent runner keeps its Racket installation between jobs. The
+    # linked package of an earlier run points at a checkout that no longer
+    # exists, so drop it before linking the current sources.
+    - name: Remove package left by an earlier run (self-hosted runners)
+      if: runner.environment == 'self-hosted'
+      shell: bash
+      run: |
+        for scope in installation user; do
+          raco pkg uninstall --force --batch --no-setup --scope "$scope" glaze 2>/dev/null || true
+        done
 
     - name: Install Glaze package
       shell: bash

@@ -373,7 +373,9 @@ jobs:
   macos-dmg:
     name: Build macOS dmg
     needs: source
-    runs-on: macOS-latest
+    # Apple silicon only, on the organization's VM runner (hosted macOS
+    # minutes are exhausted). Its Racket is preinstalled; see setup-glaze.
+    runs-on: [self-hosted, macos-vmpal]
     timeout-minutes: 25
     env:
       APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
@@ -398,6 +400,9 @@ jobs:
           security unlock-keychain -p actions build.keychain
           security import "$RUNNER_TEMP/cert.p12" -k build.keychain             -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:             -s -k actions build.keychain
+          # The VM runner is persistent: remember which keychain was the
+          # default so the cleanup below restores it for the next job.
+          security default-keychain > "$RUNNER_TEMP/default-keychain.before"
 
       - name: Store notary credentials
         if: env.APPLE_NOTARY_APPLE_ID != ''
@@ -413,13 +418,10 @@ jobs:
         run: |
           test "$(uname -m)" = "arm64"
 
-      - name: Install Racket
-        uses: Bogdanp/setup-racket@2466913449df77df2bad149d1f2fc4e1ea4795dd # v1.15
+      - uses: ./.github/actions/setup-glaze
         with:
-          version: '9.3'
-
-      - name: Install Glaze package
-        run: raco pkg install --auto --no-docs --link "$PWD"
+          racket-version: '9.3'
+          racket-architecture: arm64
 
       - name: Build Glaze showcase dmg
         run: |
@@ -460,6 +462,19 @@ jobs:
           name: release-macos
           path: release-assets/
           if-no-files-found: error
+
+      # Restore the VM runner's own default keychain; build.keychain holds
+      # the imported release certificate and must not outlive this job.
+      - name: Remove the temporary signing keychain
+        if: always() && env.APPLE_CERTIFICATE_BASE64 != ''
+        shell: bash
+        run: |
+          set -u
+          if [ -s "$RUNNER_TEMP/default-keychain.before" ]; then
+            security default-keychain -s "$(cat "$RUNNER_TEMP/default-keychain.before" | tr -d '"')" || true
+          fi
+          security delete-keychain build.keychain || true
+          rm -f "$RUNNER_TEMP/cert.p12"
 
   publish:
     name: Publish GitHub Release

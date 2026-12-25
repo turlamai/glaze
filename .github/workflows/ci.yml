@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-26]
+        os: [ubuntu-24.04, windows-latest]
         racket-version: ['9.3', '9.0']
 
     steps:
@@ -29,10 +29,6 @@ jobs:
           linux-webview-deps: 'false'
 
       - name: Run tests
-        env:
-          # Hosted macOS runners have no menu bar for NSStatusItem; the
-          # native tray construction is covered by local/self-hosted runs.
-          GLAZE_TEST_NO_TRAY: ${{ runner.os == 'macOS' && '1' || '' }}
         run: raco test glaze-test/
 
       - name: Deterministic power lifecycle tests
@@ -107,13 +103,56 @@ jobs:
           PY
           git diff --exit-code -- glaze glaze-cli glaze-test
 
+  # Hosted macOS minutes are exhausted on the free plan. Every macOS leg of
+  # this workflow runs on the organization's Apple-silicon VM runner, never
+  # for fork pull requests. The runner is shared and runs one job at a time.
+  test-macos:
+    runs-on: [self-hosted, macos-vmpal]
+    timeout-minutes: 30
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    strategy:
+      fail-fast: false
+      matrix:
+        racket-version: ['9.3', '9.0']
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-glaze
+        with:
+          racket-version: ${{ matrix.racket-version }}
+          linux-webview-deps: 'false'
+
+      - name: Run tests
+        env:
+          # The VM runner has a menu bar, but the tray check is covered by
+          # the acceptance jobs below; keep the unit suite headless-stable.
+          GLAZE_TEST_NO_TRAY: '1'
+        run: raco test glaze-test/
+
+      - name: Deterministic power lifecycle tests
+        run: raco test glaze/power.rkt
+
+      - name: Native power assertion readback
+        if: matrix.racket-version == '9.3'
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          status=0
+          racket scripts/power-readback.rkt || status=$?
+          if [ "$status" -eq 77 ]; then
+            echo "::warning::Native power readback unavailable on this runner; manual acceptance required."
+          elif [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+
   matrix:
     # Fold the per-platform acceptance evidence into the G4 cross-platform
     # conformance matrix (docs/1.0-plan.md). Fails closed if any leg failed
     # or a platform's evidence is missing — rivet `matrix` parity. The
     # evidence comes from webview-e2e, where the native WebView runtime is
     # present on every OS (the headless test job has no Linux WebView deps).
-    needs: [webview-e2e]
+    needs: [webview-e2e, webview-e2e-macos]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -155,7 +194,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-26]
+        os: [ubuntu-24.04, windows-latest]
         racket-version: ['9.3']
 
     steps:
@@ -233,6 +272,60 @@ jobs:
           path: ${{ runner.temp }}/acceptance.json
           if-no-files-found: error
 
+  webview-e2e-macos:
+    # The macOS leg of webview-e2e on the organization's Apple-silicon VM
+    # runner (logged-in graphical session). Never runs fork pull requests.
+    runs-on: [self-hosted, macos-vmpal]
+    timeout-minutes: 30
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-glaze
+
+      - name: Run webview e2e
+        env:
+          GLAZE_ALLOW_PROGRAMMATIC_PLAYBACK: '1'
+        shell: bash
+        run: racket scripts/webview-e2e.rkt
+
+      - name: Run agent-native diagnosis and verification
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          raco glaze init agent-smoke
+          cd agent-smoke
+          test -f AGENTS.md
+          test -f verify.rkt
+          test -f glaze.rktd
+          test -f glaze-schema.json
+          raco glaze schema check --json > schema.json
+          raco glaze inspect --json > inspect.json
+          # Same assertions as the hosted legs, without a python dependency.
+          racket -e '
+          (require json)
+          (define report (with-input-from-file "inspect.json" read-json))
+          (unless (and (= (hash-ref report (quote contract-version)) 1)
+                       (hash-ref (hash-ref (hash-ref report (quote application)) (quote instructions)) (quote exists))
+                       (equal? (hash-ref (hash-ref report (quote schema)) (quote status)) "ready"))
+            (error "inspect report is not ready"))'
+          raco glaze doctor --json
+          raco glaze verify
+
+      - name: Acceptance evidence
+        env:
+          GLAZE_ALLOW_PROGRAMMATIC_PLAYBACK: '1'
+        shell: bash
+        run: raco glaze acceptance --json --out "$RUNNER_TEMP/acceptance.json"
+
+      - name: Upload acceptance evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: acceptance-macOS
+          path: ${{ runner.temp }}/acceptance.json
+          if-no-files-found: error
+
   example:
     # The maintained Taskboard example is a consumer of the public API; keep
     # its tests, schema contract, native window and build green on every OS.
@@ -240,7 +333,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-26]
+        os: [ubuntu-24.04, windows-latest]
         racket-version: ['9.3']
 
     steps:
@@ -277,6 +370,38 @@ jobs:
         shell: bash
         run: raco glaze build --name taskboard --version 0.1.0 --out dist-example
 
+  example-macos:
+    # The macOS leg of the example job on the Apple-silicon VM runner.
+    runs-on: [self-hosted, macos-vmpal]
+    timeout-minutes: 30
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-glaze
+
+      - name: Run example tests
+        working-directory: examples/taskboard
+        shell: bash
+        run: raco test tests/*.rkt
+
+      - name: Check the example schema contract
+        working-directory: examples/taskboard
+        run: raco glaze schema check --json
+
+      - name: Native acceptance
+        working-directory: examples/taskboard
+        env:
+          GLAZE_NO_STARTUP_DIALOG: '1'
+        shell: bash
+        run: raco glaze verify
+
+      - name: Build the example
+        working-directory: examples/taskboard
+        shell: bash
+        run: raco glaze build --name taskboard --version 0.1.0 --out dist-example
+
   package:
     # Build a sample app with `raco glaze build --installer` on each platform
     # and upload the resulting distribution + installer as artifacts.
@@ -284,7 +409,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-26]
+        os: [ubuntu-24.04, windows-latest]
         racket-version: ['9.3']
 
     steps:
@@ -633,14 +758,71 @@ jobs:
           GLAZE_NSIS_SMOKE: '1'
         run: racket scripts/nsis-smoke.rkt
 
+      - name: Record packaged size (informational)
+        shell: bash
+        run: |
+          cd sampleapp
+          # G4-S2 baseline evidence: what a built sample app weighs on this
+          # runner. Recorded per platform/revision; no thresholds — the
+          # release workflow gates sizes with budgets.json.
+          raco glaze measure size
+
+      - name: Upload distribution
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: glaze-${{ runner.os }}-dist
+          path: |
+            sampleapp/dist/
+            sampleapp/*.zip
+            sampleapp/*.tar.gz
+            sampleapp/dist/*.msi
+            sampleapp/dist/*.dmg
+            sampleapp/dist/*.AppImage
+
+  package-macos:
+    # The macOS leg of the package job on the Apple-silicon VM runner:
+    # scaffold, ad-hoc signed build with dmg, signature and dmg layout checks.
+    runs-on: [self-hosted, macos-vmpal]
+    timeout-minutes: 45
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-glaze
+        with:
+          linux-webview-deps: 'false'
+
+      - name: Scaffold and build a sample app
+        shell: bash
+        run: |
+          raco glaze init sampleapp
+          cd sampleapp
+          test -f AGENTS.md
+          test -f verify.rkt
+          test -f glaze.rktd
+          test -f glaze-schema.json
+          raco glaze schema check --json > schema.json
+          raco glaze inspect --json > inspect.json
+          # Same assertions as the hosted legs, without a python dependency.
+          racket -e '
+          (require json)
+          (define report (with-input-from-file "inspect.json" read-json))
+          (unless (and (= (hash-ref report (quote contract-version)) 1)
+                       (hash-ref (hash-ref (hash-ref report (quote application)) (quote entry)) (quote exists))
+                       (equal? (hash-ref (hash-ref report (quote schema)) (quote status)) "ready"))
+            (error "inspect report is not ready"))'
+          # --sign - signs the bundle ad-hoc (verifiable without a cert).
+          raco glaze build --name sampleapp --version 0.0.1 \
+            --publisher "Turing Lambda" --identifier TuringLambda.Glaze.CISample \
+            --out dist --installer --sign -
+
       - name: Verify macOS bundle signature
-        if: runner.os == 'macOS'
         run: |
           codesign --verify --strict sampleapp/dist/sampleapp.app
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" sampleapp/dist/sampleapp.app/Contents/Info.plist | grep -qx "0.0.1"
 
       - name: Mount dmg and verify the install layout
-        if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
@@ -663,21 +845,15 @@ jobs:
 
       - name: Record packaged size (informational)
         shell: bash
-        run: |
-          cd sampleapp
-          # G4-S2 baseline evidence: what a built sample app weighs on this
-          # runner. Recorded per platform/revision; no thresholds — the
-          # release workflow gates sizes with budgets.json.
-          raco glaze measure size
+        working-directory: sampleapp
+        run: raco glaze measure size
 
       - name: Upload distribution
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: glaze-${{ runner.os }}-dist
+          name: glaze-macOS-dist
           path: |
             sampleapp/dist/
             sampleapp/*.zip
             sampleapp/*.tar.gz
-            sampleapp/dist/*.msi
             sampleapp/dist/*.dmg
-            sampleapp/dist/*.AppImage
