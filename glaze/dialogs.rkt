@@ -180,6 +180,16 @@
   (define file-buffer (make-bytes (* 2 32768))) ; UTF-16, MAX_PATH headroom
   (define initial
     (and default-name (non-empty-string? default-name) (not directory) (wstr default-name)))
+  ;; The default name is seeded into the writable buffer that is handed to
+  ;; comdlg32 and read back afterwards. Passing the small default-name buffer
+  ;; as lpstrFile (with nMaxFile claiming the large size) let the dialog write
+  ;; past it and left the read-back buffer empty, so every save returned #f.
+  (when initial
+    (bytes-copy! file-buffer
+                 0
+                 initial
+                 0
+                 (min (bytes-length initial) (- (bytes-length file-buffer) 2))))
   (define ofn
     (make-OPENFILENAMEW (ctype-sizeof _OPENFILENAMEW)
                         #f
@@ -188,7 +198,7 @@
                         #f
                         0
                         0
-                        (or initial file-buffer)
+                        file-buffer
                         (quotient (bytes-length file-buffer) 2)
                         #f
                         0
@@ -333,7 +343,7 @@
   (check-support!)
   (case (system-type 'os)
     [(macosx) (mac-save title default-name directory filters)]
-    [(windows) (win-open-dialog! title directory filters #f #f #t default-name)]
+    [(windows) (unwrap-single (win-open-dialog! title directory filters #f #f #t default-name))]
     [else (unwrap-single (lin-dialog title directory filters #f #f #t default-name))]))
 
 ;; ---- message boxes ----
