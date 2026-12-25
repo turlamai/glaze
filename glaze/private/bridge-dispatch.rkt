@@ -138,14 +138,17 @@
         ;; Typed contract: declared body parameters are validated against
         ;; their keel types before the handler runs. dispatch-invoke is
         ;; callable standalone (direct dispatch callers), so violations
-        ;; RETURN a typed envelope instead of raising.
+        ;; RETURN a typed envelope instead of raising. A key the caller left
+        ;; out is not validated here: the handler applies its default, or
+        ;; reports a missing required parameter, exactly as on the HTTP
+        ;; adapter (where an omitted key never reaches a validator).
         (define arg-violation
           (and (route-schema route)
-               (for/or ([p (in-list (schema-command-parameters (route-schema route)))])
+               (for/or ([p (in-list (schema-command-parameters (route-schema route)))]
+                        #:when (hash-has-key? args (string->symbol (schema-parameter-name p))))
                  (define key (schema-parameter-name p))
                  (define-values (ok? why)
-                   (validate-jsexpr (schema-parameter-type p)
-                                    (hash-ref args (string->symbol key) 'null)))
+                   (validate-jsexpr (schema-parameter-type p) (hash-ref args (string->symbol key))))
                  (and (not ok?) (cons 'invalid-args (format "~a: ~a" key why))))))
         (cond
           [arg-violation (glz1-error-envelope id (car arg-violation) (cdr arg-violation) 'null)]

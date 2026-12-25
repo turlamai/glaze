@@ -110,6 +110,13 @@
               "invalid-args"
               "enum violation is invalid-args")
 
+;; an omitted key is not validated as null: the handler's default applies,
+;; as on the HTTP adapter (glaze#287)
+(define omitted-resp
+  (dispatch-invoke (hasheq 'glz 1 'id "t4" 'path "api/items/7" 'args (hasheq)) typed-api #f table))
+(check-true (hash-ref omitted-resp 'ok) "an omitted optional parameter is accepted")
+(check-equal? (hash-ref (hash-ref omitted-resp 'value) 'id) 7 "handler ran with the default")
+
 ;; a handler result violating its declared type -> internal (server bug)
 (define bad-result
   (dispatch-invoke (hasheq 'glz
