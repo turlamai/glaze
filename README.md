@@ -68,6 +68,9 @@ All three WebView backends pass the real-window CI e2e (open, load, capture, nav
 | `webview-title` / `webview-url` | ✅ | ✅ | ✅ |
 | `webview-capture!` (screenshot) | ✅ | ✅ (PrintWindow + PowerShell PNG) | ✅ (gdk_pixbuf) |
 | `#:devtools?` | ✅ (inspectable, macOS 13+) | ✅ (`OpenDevToolsWindow`) | ✅ (WebKitGTK inspector) |
+| Application, not browser tab (no Ctrl+wheel/pinch zoom, swipe navigation or default context menu unless `#:devtools?`) | ✅ pinch zoom | ✅ | ✅ swipe navigation + context menu |
+| `webview-eval!` (run script in the page from the host) | ✅ | ✅ | ✅ |
+| Built-in `POST glaze/appearance` route (`glaze.api.glazeAppearance({ mode })`) | ✅ | ✅ | ✅ (system only) |
 | Window geometry + persisted state | ✅ | ✅ | ✅ |
 
 Native WebView support is mandatory for application startup. `run-app` and `open-window` never open the system browser as a fallback.

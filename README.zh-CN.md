@@ -68,6 +68,9 @@ Glaze 在真正的桌面窗口中嵌入各平台系统 WebView，使用 Racket �
 | `webview-title` / `webview-url` | ✅ | ✅ | ✅ |
 | `webview-capture!`（截图） | ✅ | ✅（PrintWindow + PowerShell 转 PNG） | ✅（gdk_pixbuf） |
 | `#:devtools?` | ✅（inspectable，macOS 13+） | ✅（`OpenDevToolsWindow`） | ✅（WebKitGTK inspector） |
+| 应用而非浏览器标签页（未开 `#:devtools?` 时关闭 Ctrl+滚轮/捏合缩放、滑动导航和默认右键菜单） | ✅ 捏合缩放 | ✅ | ✅ 滑动导航 + 右键菜单 |
+| `webview-eval!`（宿主在页面里执行脚本） | ✅ | ✅ | ✅ |
+| 内置 `POST glaze/appearance` 路由（`glaze.api.glazeAppearance({ mode })`） | ✅ | ✅ | ✅（仅 system） |
 | 窗口几何信息与状态持久化 | ✅ | ✅ | ✅ |
 
 原生 WebView 是应用启动的必要条件。`run-app` / `open-window` **不会**在失败时打开系统浏览器。

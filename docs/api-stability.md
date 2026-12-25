@@ -63,7 +63,7 @@ them in the removed-shim register below. No reviewed-layer export is
 currently experimental; `glaze/experimental` is outside this table by
 charter.
 
-### `glaze/window` — 45 exports
+### `glaze/window` — 46 exports
 
 | Export | Tier | Disposition |
 |---|---|---|
@@ -87,6 +87,7 @@ charter.
 | `webview-close` | stable | |
 | `webview-closed?` | stable | |
 | `webview-diagnostic` | stable | |
+| `webview-eval!` | stable | Runs script text in the page; #f when queued nowhere. |
 | `webview-focus!` | stable | |
 | `webview-install-guidance` | stable | |
 | `webview-last-error` | stable | |

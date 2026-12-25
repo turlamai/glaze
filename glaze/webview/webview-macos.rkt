@@ -71,6 +71,7 @@
          capture!
          set-title!
          set-appearance!
+         eval-js!
          set-size!
          set-fullscreen!
          geometry
@@ -411,9 +412,15 @@
       (define wv (car v))
       (unless (unbox (mac:webview-closed?-box wv))
         (with-handlers ([exn:fail? (lambda (_) (void))])
+          ;; A pair payload is a webview-eval! script; a string is a GLZ1
+          ;; delivery wrapped for __glz1Deliver.
+          (define script
+            (if (pair? (cdr v))
+                (cddr v)
+                (native-delivery-js (cdr v))))
           (tellv (mac:webview-webview wv)
                  evaluateJavaScript:
-                 (->nsstring (native-delivery-js (cdr v)))
+                 (->nsstring script)
                  completionHandler:
                  #:type _id
                  #f)))
@@ -835,6 +842,13 @@
   ;; web inspectors need a bundle-local override — ignored here.
   (when (and devtools? (tell webview respondsToSelector: #:type _SEL (selector setInspectable:)))
     (tellv webview setInspectable: #:type _bool #t))
+  ;; Desktop shell defaults (#266): a Glaze window is an application, not a
+  ;; browser tab. Without devtools?, pinch-to-zoom magnification is off; the
+  ;; page keeps its own Ctrl/Cmd+scroll handling. WKWebView has no public
+  ;; switch for its context menu, so that part stays with the host.
+  (unless devtools?
+    (when (tell webview respondsToSelector: #:type _SEL (selector setAllowsMagnification:))
+      (tellv webview setAllowsMagnification: #:type _bool #f)))
 
   ;; Delegate forwards windowWillClose: to the on-close thunk and flags the
   ;; closed?-box so the pump loop exits. Registry key: the window's pointer.
@@ -967,6 +981,14 @@
 
 (define (set-appearance! wv mode)
   (apply-appearance! (mac:webview-window wv) (mac:webview-webview wv) mode))
+
+;; Run `script` in the page from the pump thread (WebKit wants its calls on
+;; the UI thread); #t means it was queued.
+(define (eval-js! wv script)
+  (and (not (unbox (mac:webview-closed?-box wv)))
+       (begin
+         (async-channel-put deliver-queue (list wv 'eval script))
+         #t)))
 
 (define (set-title! wv t)
   (tellv (mac:webview-window wv) setTitle: (->nsstring t)))

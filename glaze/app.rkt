@@ -34,6 +34,7 @@
 
 (require racket/random
          (only-in keel lifecycle-transition?)
+         "api.rkt"
          "server.rkt"
          "capability.rkt"
          "events.rkt"
@@ -53,7 +54,58 @@
          app-quit!
          app-windows
          app-window-count
-         open-app-window)
+         open-app-window
+         appearance-route-path
+         appearance-route
+         set-app-appearance!)
+
+;; ---- appearance the page can set (glaze#266) ----
+;;
+;; The page gets one built-in route, POST glaze/appearance with
+;; {"mode": "system" | "light" | "dark"}, so a product no longer needs its
+;; own api route plus an on-ready setter just to follow a theme switch in
+;; its settings page. The generated /glaze/api.js exposes it as
+;; glaze.api.glazeAppearance({ mode }) on both transports. The request
+;; applies to every open window of the app and becomes the appearance of
+;; windows opened later. run-app's #:appearance-route? #f leaves it out.
+(define appearance-route-path "glaze/appearance")
+
+;; Latest appearance per app; windows opened without an explicit
+;; #:appearance inherit it.
+(define app-appearance-registry (make-weak-hasheq))
+
+(define (app-appearance app)
+  (hash-ref app-appearance-registry app 'system))
+
+;; Apply `mode` to every open window; returns the modes a backend refused
+;; (GTK has no per-window override) so the caller can report honestly.
+(define (set-app-appearance! app mode)
+  (unless (memq mode '(system light dark))
+    (raise-argument-error 'set-app-appearance! "(or/c 'system 'light 'dark)" mode))
+  (when app
+    (hash-set! app-appearance-registry app mode))
+  ;; #f app (a route built outside run-app, e.g. for tests) has no windows.
+  (for/list ([wv (in-list (if app
+                              (unbox (glaze-app-windows-box app))
+                              '()))]
+             #:unless (webview-set-appearance! wv mode))
+    (webview-url wv)))
+
+(define (appearance-route app)
+  (POST appearance-route-path
+        (lambda (req)
+          (define body (request-json-body req))
+          ;; JSON gives strings; accept the symbol spelling too so the same
+          ;; handler works from Racket-side tests.
+          (define raw (and (hash? body) (hash-ref body 'mode #f)))
+          (define mode
+            (cond
+              [(string? raw) (string->symbol raw)]
+              [(symbol? raw) raw]
+              [else #f]))
+          (if (memq mode '(system light dark))
+              (hasheq 'ok #t 'appearance mode 'refused (set-app-appearance! app mode))
+              (error-response 400 "mode must be system, light or dark" "invalid-args")))))
 
 ;; Random 32-hex-char capability token (racket/random's CSPRNG).
 (define (make-api-token)
@@ -265,7 +317,10 @@
                          #:title [title "Glaze"]
                          #:width [width 1024]
                          #:height [height 768]
-                         #:appearance [appearance 'system]
+                         ;; #f (the default) follows the app's current
+                         ;; appearance — run-app's #:appearance, or the last
+                         ;; mode the page set through glaze/appearance.
+                         #:appearance [appearance #f]
                          #:window-state [state-path #f]
                          #:native-transport [native-transport #f]
                          #:capability [capability #f]
@@ -281,6 +336,9 @@
          "none")))
   (when (memq (app-state app) '(stopping stopped))
     (raise-arguments-error 'open-app-window "the app has already quit" "state" (app-state app)))
+  (define effective-appearance (or appearance (app-appearance app)))
+  (unless (memq effective-appearance '(system light dark))
+    (raise-argument-error 'open-app-window "(or/c 'system 'light 'dark)" effective-appearance))
   (when (and capability (not (capability? capability)))
     (raise-argument-error 'open-app-window "(or/c #f capability?)" capability))
   (when (and capability (not (glaze-app-native-info app)))
@@ -338,7 +396,7 @@
                     #:title title
                     #:width width
                     #:height height
-                    #:appearance appearance
+                    #:appearance effective-appearance
                     #:window-state state-path
                     #:native-transport window-transport
                     #:on-close (lambda ()
@@ -399,6 +457,11 @@
                  #:current-version [current-version "0.0.0"]
                  #:app-id [app-id #f]
                  #:appearance [appearance 'system]
+                 ;; Register the built-in POST glaze/appearance route the
+                 ;; generated api.js exposes as glaze.api.glazeAppearance.
+                 ;; #f when a product wants its own appearance route under
+                 ;; that path.
+                 #:appearance-route? [appearance-route? #t]
                  #:window-state [window-state-option #f]
                  #:transport [transport 'http]
                  #:on-ready [on-ready (lambda (wv url) (void))])
@@ -442,6 +505,13 @@
      ;; on the app so open-app-window can mint per-window identities.
      (define app
        (make-app #:app-id app-id #:event-bus event-bus #:quit-on-last-window? quit-on-last-window?))
+     ;; Windows opened later follow the app's appearance (see
+     ;; appearance-route above); run-app's #:appearance is its starting value.
+     (hash-set! app-appearance-registry app appearance)
+     (define routes
+       (if appearance-route?
+           (cons (appearance-route app) api-routes)
+           api-routes))
      (define native-transport-handle
        (and native?
             (parameterize ([current-custodian (glaze-app-custodian app)]
@@ -451,14 +521,13 @@
                            ;; (open-app-window) for the running app.
                            [current-app app])
               (define nt
-                (start-native-transport #:api api-routes
+                (start-native-transport #:api routes
                                         #:authority authority
                                         #:events event-bus
                                         #:public-dir public-dir
                                         #:content-security-policy csp
                                         #:content-security-policy-report-only csp-report-only))
-              (set-glaze-app-native-info! app
-                                          (app-native api-routes public-dir authority event-bus nt))
+              (set-glaze-app-native-info! app (app-native routes public-dir authority event-bus nt))
               nt)))
      (define-values (actual-port raw-shutdown)
        (if native?
@@ -466,7 +535,7 @@
            (if port
                (start-server #:port port
                              #:public-dir public-dir
-                             #:api api-routes
+                             #:api routes
                              #:events event-bus
                              #:api-token token
                              #:capability authority
@@ -474,7 +543,7 @@
                              #:content-security-policy csp
                              #:content-security-policy-report-only csp-report-only)
                (start-server-on-free-port #:public-dir public-dir
-                                          #:api api-routes
+                                          #:api routes
                                           #:events event-bus
                                           #:api-token token
                                           #:capability authority
