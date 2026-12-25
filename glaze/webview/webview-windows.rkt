@@ -614,6 +614,30 @@
   (get-ffi-obj "DispatchMessageW" user32 (_fun _pointer -> _intptr) (lambda () #f)))
 (define PostMessageW
   (get-ffi-obj "PostMessageW" user32 (_fun _pointer _uint _uintptr _intptr -> _bool) (lambda () #f)))
+(define PostThreadMessageW
+  (get-ffi-obj "PostThreadMessageW"
+               user32
+               (_fun _uint32 _uint _uintptr _intptr -> _bool)
+               (lambda () #f)))
+;; Wakes the pump on a thread message or on the timeout. The pump is a
+;; Racket thread on the application's OS thread, so it must never block
+;; without a deadline: the Racket code that answers a bridge request can
+;; only run while the pump is not waiting.
+(define MsgWaitForMultipleObjectsEx
+  (get-ffi-obj "MsgWaitForMultipleObjectsEx"
+               user32
+               (_fun _uint _pointer _uint32 _uint _uint -> _uint32)
+               (lambda () #xffffffff)))
+(define QS_ALLINPUT #x04FF)
+(define MWMO_INPUTAVAILABLE #x0002)
+;; Posted to the pump thread when a Racket thread queues a delivery, which
+;; is not a window message, so an idle pump does not sit out its timeout.
+(define WM_GLZ_PUMP_WAKE #x8001)
+(define win:pump-thread-id (box #f))
+(define (wake-native-pump!)
+  (define id (unbox win:pump-thread-id))
+  (when (and id PostThreadMessageW)
+    (PostThreadMessageW id WM_GLZ_PUMP_WAKE 0 0)))
 (define GetModuleHandleW
   (get-ffi-obj "GetModuleHandleW" kernel32 (_fun _pointer -> _pointer) (lambda () #f)))
 (define CoInitialize (get-ffi-obj "CoInitialize" ole32 (_fun _pointer -> _int32) (lambda () #f)))
@@ -1094,21 +1118,25 @@
 
 ;; Queue only message data, not borrowed COM pointers. Resolve the
 ;; interface on the pump thread and discard deliveries after close.
+;; Returns whether anything was delivered, so the pump can tell bridge
+;; activity from idle.
 (define (drain-deliveries! wv)
   (define queue (win:webview-deliver-queue wv))
-  (let loop ()
+  (let loop ([delivered 0])
     (define js (and queue (async-channel-try-get queue)))
-    (when js
-      (define cwv (win:webview-cwv-box wv))
-      (when (and cwv (not (unbox (win:webview-closed?-box wv))))
-        (with-handlers ([exn:fail? (lambda (e) (log "deliver: EXN ~a" (exn-message e)))])
-          (define post (cast (vtfn cwv 32) _fpointer (_fun _pointer _pointer -> _int32)))
-          ;; PostWebMessageAsJson consumes a borrowed input string.
-          ;; Keep it alive for the synchronous COM call, then free it
-          ;; even if the call raises.
-          (define hr (call-with-wstr (native-delivery-json js) (lambda (payload) (post cwv payload))))
-          (trace "deliver: post hr=0x~x" (bitwise-and hr #xffffffff))))
-      (loop))))
+    (if (not js)
+        (> delivered 0)
+        (let ([cwv (win:webview-cwv-box wv)])
+          (when (and cwv (not (unbox (win:webview-closed?-box wv))))
+            (with-handlers ([exn:fail? (lambda (e) (log "deliver: EXN ~a" (exn-message e)))])
+              (define post (cast (vtfn cwv 32) _fpointer (_fun _pointer _pointer -> _int32)))
+              ;; PostWebMessageAsJson consumes a borrowed input string.
+              ;; Keep it alive for the synchronous COM call, then free it
+              ;; even if the call raises.
+              (define hr
+                (call-with-wstr (native-delivery-json js) (lambda (payload) (post cwv payload))))
+              (trace "deliver: post hr=0x~x" (bitwise-and hr #xffffffff))))
+          (loop (add1 delivered))))))
 
 (define (open-webview url
                       #:title [title "Glaze"]
@@ -1249,7 +1277,8 @@
                        native-transport
                        (lambda (js)
                          (unless (unbox (win:webview-closed?-box wv))
-                           (async-channel-put (win:webview-deliver-queue wv) js)))))
+                           (async-channel-put (win:webview-deliver-queue wv) js)
+                           (wake-native-pump!)))))
                     (define nav (cast (vtfn cwv 5) _fpointer (_fun _pointer _pointer -> _int32)))
                     (define nav-hr (call-with-wstr initial-url (lambda (p) (nav cwv p))))
                     (trace "Navigate hr=0x~x" (bitwise-and nav-hr #xffffffff))
@@ -1441,13 +1470,27 @@
 
   ;; Spawn a thread for the ongoing message pump. Deliveries ride the same
   ;; loop: PostWebMessageAsJson from the thread that services this window.
+  ;;
+  ;; The loop never sleeps a fixed interval. Idle, it waits for input, so an
+  ;; inbound bridge frame (a window message) wakes it at once; a delivery
+  ;; queued by a Racket thread posts WM_GLZ_PUMP_WAKE for the same reason.
+  ;; For half a second after bridge activity the loop instead sleeps one
+  ;; millisecond per iteration: the dispatcher and the route handler are
+  ;; Racket threads that only run while this thread is not waiting, and a
+  ;; native wait would hold the OS thread and cost one timeout per hop.
   (define (pump-loop)
     (define msg (malloc (ctype-sizeof _MSG) 'atomic))
+    (define last-bridge-activity (box (current-inexact-milliseconds)))
+    (set-box! win:pump-thread-id (GetCurrentThreadId))
+    (define (bridge-active!)
+      (set-box! last-bridge-activity (current-inexact-milliseconds)))
     (let loop ()
       (unless (unbox (win:webview-closed?-box wv))
-        (when (PeekMessageW msg #f 0 0 PM_REMOVE)
-          (TranslateMessage msg)
-          (DispatchMessageW msg))
+        (let drain-messages ()
+          (when (and (not (unbox (win:webview-closed?-box wv))) (PeekMessageW msg #f 0 0 PM_REMOVE))
+            (TranslateMessage msg)
+            (DispatchMessageW msg)
+            (drain-messages)))
         (when (and (unbox (win:webview-close-requested?-box wv))
                    (not (unbox (win:webview-closed?-box wv))))
           (with-handlers ([exn:fail? (lambda (e) ((current-glaze-error-reporter) e "webview:close"))])
@@ -1460,12 +1503,23 @@
         ;; The same discipline as WKWebView: never invoke the blocking
         ;; transport inbox from a COM callback stack.
         (when (and native-transport (not (unbox (win:webview-closed?-box wv))))
-          (for ([raw (in-list (native-transport-take-deferred! native-transport))]
+          (define batch (native-transport-take-deferred! native-transport))
+          (unless (null? batch)
+            (bridge-active!))
+          (for ([raw (in-list batch)]
                 #:break (unbox (win:webview-closed?-box wv)))
             (native-transport-message! native-transport raw)))
-        (drain-deliveries! wv)
-        (sleep 0.01)
-        (loop))))
+        (when (drain-deliveries! wv)
+          (bridge-active!))
+        (unless (unbox (win:webview-closed?-box wv))
+          (define idle-for (- (current-inexact-milliseconds) (unbox last-bridge-activity)))
+          (cond
+            ;; Right after activity: yield without sleeping so the thread
+            ;; hops that answer a frame finish in microseconds.
+            [(< idle-for 5) (sleep 0)]
+            [(< idle-for 500) (sleep 0.001)]
+            [else (MsgWaitForMultipleObjectsEx 0 #f 10 QS_ALLINPUT MWMO_INPUTAVAILABLE)])
+          (loop)))))
   (set-win:webview-thread! wv (thread pump-loop))
   wv)
 
