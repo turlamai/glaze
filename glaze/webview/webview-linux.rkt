@@ -410,24 +410,38 @@
 
 ;; Queue message data only; never retain a borrowed WebKit pointer in a
 ;; delivery. GTK destroy may run during the preceding main-context iteration.
+;; Delivers everything queued and reports whether it delivered anything, so
+;; the pump can keep turning quickly while the bridge is busy.
 (define (drain-deliveries! wv)
   (define queue (lin:webview-deliver-queue wv))
-  (let loop ()
+  (let loop ([delivered? #f])
     (define js (and queue (async-channel-try-get queue)))
-    (when js
-      (unless (unbox (lin:webview-closed?-box wv))
-        (with-handlers ([exn:fail? (lambda (_) (void))])
-          (webkit_web_view_evaluate_javascript (lin:webview-webview wv)
-                                               (native-delivery-js js)
-                                               -1
-                                               #f
-                                               #f
-                                               #f
-                                               #f
-                                               #f)))
-      (loop))))
+    (if js
+        (begin
+          (unless (unbox (lin:webview-closed?-box wv))
+            (with-handlers ([exn:fail? (lambda (_) (void))])
+              (webkit_web_view_evaluate_javascript (lin:webview-webview wv)
+                                                   (native-delivery-js js)
+                                                   -1
+                                                   #f
+                                                   #f
+                                                   #f
+                                                   #f
+                                                   #f)))
+          (loop #t))
+        delivered?)))
 
 (define (pump-loop wv transport)
+  ;; A bridge round trip crosses this loop more than once (the request is
+  ;; taken off the deferred stack in one iteration, the response is delivered
+  ;; in another), so a fixed 5 ms sleep between iterations cost every request
+  ;; at least 10 ms. While the bridge is busy the loop yields to the scheduler
+  ;; instead of sleeping; the threads that answer a frame are Racket threads on
+  ;; this same OS thread. Half a second after the last bridge activity the
+  ;; plain 5 ms yield returns.
+  (define last-active-ms 0)
+  (define (since-activity)
+    (- (current-inexact-milliseconds) last-active-ms))
   (let loop ()
     (unless (unbox (lin:webview-closed?-box wv))
       ;; Non-blocking iteration of the shared default main context (the one
@@ -445,18 +459,31 @@
         (end-atomic))
       ;; Signal callbacks only stash GLZ1 payloads; moving them into the
       ;; dispatcher must happen after the foreign stack has unwound.
+      (define activity? #f)
       (when (and transport (not (unbox (lin:webview-closed?-box wv))))
-        (for ([raw (in-list (native-transport-take-deferred! transport))]
+        (define raws (native-transport-take-deferred! transport))
+        (unless (null? raws)
+          (set! activity? #t))
+        (for ([raw (in-list raws)]
               #:break (unbox (lin:webview-closed?-box wv)))
           (native-transport-message! transport raw)))
-      (drain-deliveries! wv)
+      (when (drain-deliveries! wv)
+        (set! activity? #t))
+      (when activity?
+        (set! last-active-ms (current-inexact-milliseconds)))
       (unless (or (unbox (lin:webview-closed?-box wv))
                   (and gtk_window_is_maximized (gtk_window_is_maximized (lin:webview-window wv))))
         (define current (raw-geometry wv))
         (when current
           (set-box! (lin:webview-normal-geometry-box wv) current)))
       ;; Mandatory scheduler yield — same reasoning as the macOS pump.
-      (sleep 0.005)
+      (define idle-for (since-activity))
+      (cond
+        ;; Right after activity: yield without sleeping so the thread hops
+        ;; that answer a frame finish in microseconds.
+        [(< idle-for 5) (sleep 0)]
+        [(< idle-for 500) (sleep 0.001)]
+        [else (sleep 0.005)])
       (loop))))
 
 (define (open-webview url
