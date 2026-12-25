@@ -35,6 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- macOS is Apple silicon only: the Intel macOS leg is removed from the
+  architecture workflow and the consumer canary, and the docs no longer
+  mention Intel macOS (#281).
+- Every macOS CI, canary, baseline and release job runs on the
+  organization's self-hosted Apple-silicon VM runner instead of hosted macOS
+  runners, whose free-plan minutes are exhausted. `setup-glaze` selects the
+  runner's preinstalled Racket instead of installing it.
 - Reduce root `AGENTS.md` to the family library skeleton (positioning,
   source map, required validation, invariants, family contracts, current
   decisions). Native-host pitfalls, packaging rules, local HTTP hardening
