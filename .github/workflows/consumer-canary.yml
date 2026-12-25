@@ -35,9 +35,8 @@ jobs:
             arch: x64
           - os: windows-latest
             arch: x64
-          - os: macos-latest
+          - os: [self-hosted, macos-vmpal]
             arch: arm64
-          - os: macos-15-intel
             arch: x64
     env:
       HACKDIGEST_REF: '2585de1689dfe9918297a3385eb7ad48cd408d4b'
