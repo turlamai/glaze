@@ -1,12 +1,13 @@
-/* site-kit v1.3.1 — generated from github.com/turlamai-labs/site-kit; do not edit per-site. */
+/* site-kit v1.3.2 — generated from github.com/turlamai-labs/site-kit; do not edit per-site. */
 /* ============================================================
    site-kit family.js — shared engine for jrtx.site family sites
    Single source of truth: github.com/turlamai-labs/site-kit
-   Three engines, zero dependencies:
+   Four engines, zero dependencies:
      1. Theme   — follow system, manual override persisted per-site
      2. I18N    — follow browser locale, manual override persisted,
                   dictionaries supplied by the page (zh is canonical)
      3. Download— robust platform detection + release-asset resolver
+     4. Stamp   — keep the footer's printed kit version honest
 
    Page contract (see template/index.html):
      <html data-kit-id="<site-id>">
@@ -396,11 +397,51 @@
         return { bind: bind, refreshLabels: renderLabels };
     })();
 
+    /* ================= 4. Stamp ================= */
+    var Stamp = (function () {
+        // Footer bottom bars print "site-kit vX.Y.Z" right in the markup.
+        // That value goes stale the moment a site syncs fresh assets
+        // without touching its HTML, so the engine rewrites it from the
+        // deployed site-kit.version file — the same file the drift audit
+        // compares. Pages keep their printed value as the no-JS fallback.
+        var PRINTED = /site-kit v\d+\.\d+\.\d+/;
+        function versionUrl() {
+            // Resolve against family.js itself, not the document: kit pages
+            // live in subdirectories (../family.css) as well as at roots.
+            var script = document.querySelector('script[src*="family.js"]');
+            if (!script) return null;
+            try { return new URL('site-kit.version', script.src).href; } catch (e) { return null; }
+        }
+        function rewrite(version) {
+            var scope = document.querySelector('.kit-footer') || document.body;
+            var walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+            var node;
+            while ((node = walker.nextNode())) {
+                if (PRINTED.test(node.nodeValue)) {
+                    node.nodeValue = node.nodeValue.replace(PRINTED, 'site-kit v' + version);
+                }
+            }
+        }
+        function bind() {
+            var url = versionUrl();
+            if (!url || !window.fetch) return;
+            fetch(url, { cache: 'no-cache' })
+                .then(function (res) { return res.ok ? res.text() : ''; })
+                .then(function (text) {
+                    var version = (text || '').trim();
+                    if (/^\d+\.\d+\.\d+$/.test(version)) rewrite(version);
+                })
+                .catch(function () { /* offline or missing: keep the printed stamp */ });
+        }
+        return { bind: bind };
+    })();
+
     /* ================= Bootstrap ================= */
     function init() {
         Theme.bind();
         I18N.bind();
         Download.bind();
+        Stamp.bind();
         docEl.dataset.kitReady = 'true';
     }
     if (document.readyState === 'loading') {
