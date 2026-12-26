@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Linux: the WebView pump slept a fixed 5 ms between iterations, and a
+  native-bridge round trip crossed it more than once, so every request from
+  the page cost about 11 ms. While the bridge is active the pump now yields
+  to the scheduler instead of sleeping; half a second after the last
+  activity the plain 5 ms yield returns. Measured from the page (200
+  sequential requests, WebKitGTK under Xvfb): p50 11 ms → 1–2 ms, p99 13 ms
+  → 9–10 ms (glaze#283).
 - Windows: the WebView host loop no longer sleeps a fixed 10 ms per iteration,
   which cost every native-bridge round trip about 20 ms. Idle, it waits for
   input, so an inbound frame wakes it at once; while the bridge is active it
