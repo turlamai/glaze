@@ -33,6 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   activity the plain 5 ms yield returns. Measured from the page (200
   sequential requests, WebKitGTK under Xvfb): p50 11 ms → 1–2 ms, p99 13 ms
   → 9–10 ms (glaze#283).
+- macOS: the shared WebView pump kept its idle dwell (about 50 ms an
+  iteration) even while the bridge was busy, and a native-bridge round trip
+  crossed it more than once, so every request from the page cost over 100
+  ms. While the bridge is active the pump now turns over in about a
+  millisecond; half a second after the last activity the idle dwell, which
+  composites the page, returns. Measured from the page (200 sequential
+  requests, WKWebView, macOS arm64): p50 125 ms → 2 ms, p99 159 ms → 9 ms
+  (glaze#283).
 - Windows: `#:appearance 'system` now follows the user's "apps use light
   theme" setting for the title bar. It used to request the dark caption
   unconditionally, which produced a dark title bar over a light page (or
