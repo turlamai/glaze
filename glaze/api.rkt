@@ -196,9 +196,12 @@
   (define parsed
     (with-handlers ([exn:fail? (lambda (e) (hasheq))])
       (bytes->jsexpr bs)))
-  (if (eof-object? parsed)
-      (hasheq)
-      parsed))
+  ;; Anything that is not an object (no body, the literal `null`, an array)
+  ;; reads as "no keys supplied", so an omitted key always takes the
+  ;; handler's default on every transport.
+  (if (hash? parsed)
+      parsed
+      (hasheq)))
 
 ;; The optional code field carries the bridge error code (e.g.
 ;; "invalid-args") so HTTP-route clients can branch on the same codes as
