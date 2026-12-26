@@ -19,6 +19,13 @@
          glaze-cli/private/support-bundle
          glaze-cli/private/update-command)
 
+(define (print-init-help)
+  (displayln "Usage: raco glaze init [<name>] [--without-updates]")
+  (displayln "")
+  (displayln "Creates a Glaze project with the release kit in the current directory.")
+  (displayln "  <name>              project name (default: myapp)")
+  (displayln "  --without-updates  leave out only the in-app update client"))
+
 (define (print-help)
   (displayln "Usage: raco glaze <command> [args]")
   (displayln "")
@@ -90,10 +97,23 @@
    (define rest (cdr args))
    (match cmd
      ["init"
-      (init-project (if (or (null? rest) (string-prefix? (car rest) "--"))
-                        "myapp"
-                        (car rest))
-                    #:updates? (not (member "--without-updates" rest)))]
+      ;; Every argument starting with "-" is an option; anything else is
+      ;; the project name. An option this command does not know is an error
+      ;; rather than something to ignore while a project gets created.
+      (define options (filter (lambda (a) (string-prefix? a "-")) rest))
+      (define positional (filter (lambda (a) (not (string-prefix? a "-"))) rest))
+      (define unknown (remove* (list "--without-updates" "--help" "-h") options))
+      (cond
+        [(or (member "--help" rest) (member "-h" rest)) (print-init-help)]
+        [(pair? unknown)
+         (eprintf "raco glaze init: unknown option: ~a\n" (car unknown))
+         (eprintf "Usage: raco glaze init [<name>] [--without-updates]")
+         (exit 1)]
+        [else
+         (init-project (if (null? positional)
+                           "myapp"
+                           (car positional))
+                       #:updates? (not (member "--without-updates" rest)))])]
      ["dev" (dev-app)]
      ["inspect" (exit (run-inspect #:json? (member "--json" rest)))]
      ["schema" (exit (run-schema-command rest))]
