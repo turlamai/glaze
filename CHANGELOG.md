@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   activity the plain 5 ms yield returns. Measured from the page (200
   sequential requests, WebKitGTK under Xvfb): p50 11 ms → 1–2 ms, p99 13 ms
   → 9–10 ms (glaze#283).
+- Windows: the WebView host loop no longer sleeps a fixed 10 ms per iteration,
+  which cost every native-bridge round trip about 20 ms. Idle, it waits for
+  input, so an inbound frame wakes it at once; while the bridge is active it
+  yields to the Racket threads that answer a frame. Measured from the page
+  (200 sequential requests, WebView2): p50 20.8 ms → about 2 ms (glaze#283).
 - Windows: `#:appearance 'system` now follows the user's "apps use light
   theme" setting for the title bar. It used to request the dark caption
   unconditionally, which produced a dark title bar over a light page (or
